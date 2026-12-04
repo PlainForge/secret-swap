@@ -63,6 +63,11 @@ export default function Login({ onBack, reason }) {
             </div>
             <button className="btn primary" disabled={busy || !phone}>{busy ? <Spinner /> : 'Send code'}</button>
             <p className="fine">We'll text you a 6-digit code. Msg &amp; data rates may apply.</p>
+            <p className="fine recaptcha-note">
+              Protected by reCAPTCHA · Google{' '}
+              <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Privacy</a> &amp;{' '}
+              <a href="https://policies.google.com/terms" target="_blank" rel="noreferrer">Terms</a>
+            </p>
           </form>
         ) : (
           <form className="stack" onSubmit={verify}>

@@ -4,7 +4,7 @@ import { play } from '../lib/sound.js';
 import { Screen, Field, Spinner } from './ui.jsx';
 
 export default function HostForm({ go, profile }) {
-  const [f, setF] = useState({ hostName: profile?.displayName || '', name: '', description: '', maxUsers: '', password: '' });
+  const [f, setF] = useState({ hostName: profile?.displayName || '', name: '', description: '', maxUsers: '', password: '', allowExclusions: false });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -40,6 +40,16 @@ export default function HostForm({ go, profile }) {
             <input value={f.password} onChange={set('password')} maxLength={30} placeholder="None" autoComplete="off" />
           </Field>
         </div>
+        <label className="toggle-row">
+          <span>
+            <b>Let members avoid people</b>
+            <em>They can tap names they'd rather not get. Optional.</em>
+          </span>
+          <input
+            type="checkbox" className="switch" checked={f.allowExclusions}
+            onChange={(e) => setF({ ...f, allowExclusions: e.target.checked })}
+          />
+        </label>
         {err && <p className="error shake">{err}</p>}
         <button className="btn primary" disabled={busy || !f.hostName.trim() || !f.name.trim()}>
           {busy ? <Spinner /> : 'Create group ✨'}

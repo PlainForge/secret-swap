@@ -5,6 +5,7 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { getMessaging } from 'firebase-admin/messaging';
 import { randomInt, timingSafeEqual } from 'node:crypto';
+import { findAssignment, diagnose } from './assign.js';
 
 initializeApp();
 setGlobalOptions({ maxInstances: 10 });
@@ -111,6 +112,7 @@ export const createGroup = onCall(async (req) => {
         tx.create(ref, {
           code, name, description, hostName, hostUid: uid,
           maxUsers, hasPassword: Boolean(password),
+          allowExclusions: d.allowExclusions === true,
           locked: false, status: 'open',
           memberIds: [uid], memberCount: 1,
           createdAt: FieldValue.serverTimestamp(),
@@ -214,6 +216,53 @@ export const inviteNumbers = onCall(async (req) => {
   return { smsEnabled: live, results, body };
 });
 
+// ---------- swap inputs: members, names, avoid choices ----------
+// `get` is tx.get inside a transaction or a plain doc.get() outside one.
+async function loadSwapInputs(get, ref, g) {
+  const ids = [...g.memberIds];
+  const memberSet = new Set(ids);
+  const [profiles, exclusions] = await Promise.all([
+    Promise.all(ids.map((id) => get(db.collection('profiles').doc(id)))),
+    // Avoids only count while the host has the option on.
+    g.allowExclusions ? Promise.all(ids.map((id) => get(ref.collection('exclusions').doc(id)))) : [],
+  ]);
+  const names = Object.fromEntries(ids.map((id, i) => [id, profiles[i].data()?.displayName || 'Someone']));
+  const avoid = {};
+  exclusions.forEach((snap, i) => {
+    // Ignore anyone who has since left the group, and yourself.
+    const list = (snap.data()?.avoid || []).filter((x) => memberSet.has(x) && x !== ids[i]);
+    if (list.length) avoid[ids[i]] = new Set(list);
+  });
+  return { ids, names, avoid };
+}
+
+function explainImpossible(ids, names, avoid) {
+  const { avoidsEveryone, avoidedByEveryone } = diagnose(ids, avoid);
+  const parts = [];
+  if (avoidsEveryone.length) {
+    const who = avoidsEveryone.map((id) => names[id]).join(', ');
+    parts.push(`${who} ${avoidsEveryone.length === 1 ? 'is' : 'are'} avoiding everyone.`);
+  }
+  if (avoidedByEveryone) {
+    parts.push(`${avoidedByEveryone === 1 ? 'Someone has' : `${avoidedByEveryone} people have`} been avoided by everyone else.`);
+  }
+  if (!parts.length) parts.push('The avoid choices leave no way to match everyone.');
+  parts.push('Ask members to remove some avoids, or turn avoids off.');
+  return { message: parts.join(' '), avoidsEveryone: avoidsEveryone.map((id) => names[id]), avoidedByEveryone };
+}
+
+// ---------- checkSwap (host only): can the swap start right now? ----------
+export const checkSwap = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const { ref, g } = await loadHostGroup(uid, normCode(req.data?.code));
+  if (g.status !== 'open') return { ok: false, message: 'The swap already started.' };
+  if (g.memberIds.length < 3) return { ok: false, message: 'You need at least 3 people to swap.' };
+  const { ids, names, avoid } = await loadSwapInputs((d) => d.get(), ref, g);
+  const avoiders = Object.keys(avoid).length;
+  if (findAssignment(ids, avoid)) return { ok: true, avoiders };
+  return { ok: false, avoiders, ...explainImpossible(ids, names, avoid) };
+});
+
 // ---------- startSwap (host only) ----------
 export const startSwap = onCall(async (req) => {
   const uid = requireAuth(req);
@@ -226,20 +275,16 @@ export const startSwap = onCall(async (req) => {
     const g = snap.data();
     if (g.hostUid !== uid) throw new HttpsError('permission-denied', 'Only the host can start the swap.');
     if (g.status !== 'open') throw new HttpsError('failed-precondition', 'The swap already started.');
-    const ids = [...g.memberIds];
-    if (ids.length < 3) throw new HttpsError('failed-precondition', 'You need at least 3 people to swap.');
+    if (g.memberIds.length < 3) throw new HttpsError('failed-precondition', 'You need at least 3 people to swap.');
 
-    const profiles = await Promise.all(ids.map((id) => tx.get(db.collection('profiles').doc(id))));
-    const names = Object.fromEntries(ids.map((id, i) => [id, profiles[i].data()?.displayName || 'Someone']));
+    // All reads (profiles + avoids) happen before any write, as transactions require.
+    const { ids, names, avoid } = await loadSwapInputs((d) => tx.get(d), ref, g);
+    // Nobody draws themselves or anyone they chose to avoid (see assign.js).
+    const pairs = findAssignment(ids, avoid);
+    if (!pairs) throw new HttpsError('failed-precondition', explainImpossible(ids, names, avoid).message);
 
-    // Fisher–Yates shuffle, then everyone gives to the next person in the circle.
-    // A single cycle guarantees nobody draws themselves.
-    for (let i = ids.length - 1; i > 0; i--) {
-      const j = randomInt(i + 1);
-      [ids[i], ids[j]] = [ids[j], ids[i]];
-    }
-    ids.forEach((giver, i) => {
-      const receiver = ids[(i + 1) % ids.length];
+    ids.forEach((giver) => {
+      const receiver = pairs[giver];
       tx.set(ref.collection('assignments').doc(giver), {
         receiverUid: receiver,
         receiverName: names[receiver],
@@ -247,7 +292,7 @@ export const startSwap = onCall(async (req) => {
       });
     });
     tx.update(ref, { status: 'swapped', locked: true, swappedAt: FieldValue.serverTimestamp() });
-    return { members: ids.map((id, i) => ({ uid: id, name: names[id], receiver: names[ids[(i + 1) % ids.length]] })), g };
+    return { members: ids.map((id) => ({ uid: id, name: names[id], receiver: names[pairs[id]] })), g };
   });
 
   // Push alert to everyone except the host, who just pressed Start and is looking at the result.

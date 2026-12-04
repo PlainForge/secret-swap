@@ -16,6 +16,8 @@ function pick(d = new Date()) {
   return 'default';
 }
 
+// index.html picks the theme before first paint (same rules); fall back to pick() if it's missing.
+const fromPage = document.documentElement.dataset.theme;
 const override = new URLSearchParams(location.search).get('theme');
-export const themeName = THEMES[override] ? override : pick();
+export const themeName = THEMES[fromPage] ? fromPage : THEMES[override] ? override : pick();
 export const theme = { name: themeName, ...THEMES[themeName] };

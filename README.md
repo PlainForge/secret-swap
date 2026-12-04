@@ -10,6 +10,11 @@ Preview any theme with `?theme=christmas|newyear|valentine|halloween|default`.
   Share the code, or tap **Invite** to text one or more numbers the code, password, and a join link. The host can see who was invited and who joined.
 - **Join:** log in, enter the code (and password if there is one), and pick a display name the first time.
 - **Lock/Unlock:** the host can stop new people from joining.
+- **Avoid people (optional, off by default):** the host can turn this on when creating the group, or later with the **🚫 Avoids** switch, as long as the swap hasn't started. Members then tap names they'd rather not get.
+  - Each person's avoids are private: Firestore rules let only that person read them, not even the host.
+  - Nobody can avoid everyone in the app, and avoids can't be changed once the swap starts.
+  - When the host taps **Start**, the server checks that everyone can still be matched. If someone avoids everyone, it names them; if someone is avoided by everyone, it only says so, without a name. The **Swap!** button stays disabled until the problem is fixed.
+  - Matching tries one big circle first. If avoids make that impossible, it falls back to a general matching that finds a valid swap whenever one exists ([functions/assign.js](functions/assign.js)).
 - **Start swap:** you need at least 3 members. A Cloud Function shuffles everyone into one circle, so nobody gets themselves. Each person can read **only their own** match (enforced by Firestore rules, so this includes the host). The group locks automatically, and everyone gets a text.
 - **My Groups:** Ongoing and Swapped tabs, with member counts. Tap the gift to reveal your match.
 
@@ -44,6 +49,17 @@ npm install
 cd functions && npm install && cd ..
 npm run dev
 ```
+
+## Test
+
+```sh
+npm test            # unit tests + end-to-end tests
+npm run test:unit   # matching logic only (fast)
+npm run test:e2e    # real functions + Firestore rules in the local emulators (needs Java)
+```
+
+The end-to-end tests run against a throwaway `demo-secret-swap` emulator project, so they never touch live data.
+To click through the app against the emulators: start `firebase emulators:start --only auth,firestore,functions --project demo-secret-swap`, then run `VITE_EMULATORS=1 npx vite`.
 
 ## Deploy
 

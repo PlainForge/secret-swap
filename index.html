@@ -16,6 +16,25 @@
     <meta name="format-detection" content="telephone=no" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="preconnect" href="https://firestore.googleapis.com" />
+    <script>
+      // Pick the holiday theme before anything is painted. iOS home-screen apps colour the status bar
+      // and home-indicator areas from the very first paint, so this can't wait for the app's JavaScript.
+      (function () {
+        var bg = { christmas: '#0b2418', newyear: '#0d0f2b', valentine: '#3a0b1f', halloween: '#170b24', default: '#1b1640' };
+        var d = new Date(), m = d.getMonth() + 1, day = d.getDate();
+        var t = m === 12 && day <= 26 ? 'christmas'
+          : (m === 12 && day >= 27) || (m === 1 && day <= 2) ? 'newyear'
+          : m === 2 && day >= 6 && day <= 14 ? 'valentine'
+          : m === 10 && day >= 20 ? 'halloween' : 'default';
+        var o = new URLSearchParams(location.search).get('theme');
+        if (o && bg[o]) t = o;
+        var r = document.documentElement;
+        r.dataset.theme = t;
+        r.className += ' theme-' + t;
+        r.style.backgroundColor = bg[t];
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', bg[t]);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

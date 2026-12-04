@@ -17,17 +17,34 @@ service cloud.firestore {
     match /groups/{gid} {
       // Only members can see a group. Joining goes through the joinGroup function.
       allow read: if signedIn() && request.auth.uid in resource.data.memberIds;
-      // Host may only toggle the lock, and only before the swap.
+      // Before the swap, the host may only toggle the lock and the "avoid people" option.
       allow update: if signedIn() && request.auth.uid == resource.data.hostUid
         && resource.data.status == 'open'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['locked'])
-        && request.resource.data.locked is bool;
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['locked', 'allowExclusions'])
+        && request.resource.data.locked is bool
+        && (!('allowExclusions' in request.resource.data) || request.resource.data.allowExclusions is bool);
       allow create, delete: if false;
 
       // Each member can read ONLY their own assignment. Not even the host can read others.
       match /assignments/{uid} {
         allow read: if signedIn() && request.auth.uid == uid;
         allow write: if false;
+      }
+
+      // People a member doesn't want to draw. Private to that member: not even the host can read
+      // them. Only editable while the host allows avoids and the swap hasn't started.
+      match /exclusions/{uid} {
+        function group() { return get(/databases/$(database)/documents/groups/$(gid)).data; }
+        allow read: if signedIn() && request.auth.uid == uid;
+        allow create, update: if signedIn() && request.auth.uid == uid
+          && request.auth.uid in group().memberIds
+          && group().status == 'open'
+          && group().get('allowExclusions', false) == true
+          && request.resource.data.keys().hasOnly(['avoid', 'updatedAt'])
+          && request.resource.data.avoid is list
+          && request.resource.data.avoid.size() <= 200
+          && !(uid in request.resource.data.avoid);
+        allow delete: if false;
       }
 
       // Only the host can see who they've invited.

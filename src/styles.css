@@ -15,6 +15,9 @@
 
 /* ============ Base / full-screen shell ============ */
 *, *::before, *::after { box-sizing: border-box; }
+/* The theme class sits on <html> (see main.jsx), so the page behind the app, which iOS shows under
+   the status bar and home indicator in home-screen mode, has the same colour as the app. */
+html { background: var(--bg1); }
 html, body, #root { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
 body {
   font-family: var(--font); color: var(--ink); background: var(--bg1);
@@ -23,6 +26,8 @@ body {
 }
 input, textarea, select { -webkit-user-select: text; user-select: text; }
 .app {
+  /* Always covers the whole screen, edge to edge. Only while the keyboard is open does it shrink to
+     the visible area (--app-h / --app-top, set in lib/viewport.js). */
   position: fixed; inset: 0;
   background: radial-gradient(120% 80% at 50% 0%, var(--bg2), var(--bg1) 70%);
 }
@@ -35,11 +40,19 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 
 .screen {
   height: 100%; display: flex; flex-direction: column;
-  padding: max(env(safe-area-inset-top), 12px) 18px max(env(safe-area-inset-bottom), 16px);
+  /* Extra space under the status bar: iOS blurs content that sits right beneath it. */
+  padding: max(calc(env(safe-area-inset-top) + 10px), 12px) 18px max(env(safe-area-inset-bottom), 16px);
 }
-.screen-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+/* Screens scroll when they don't fit (small phones, keyboard open) instead of cutting content off. */
+.screen-body {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
+  overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+}
 .scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-.center-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+/* Centered while there's room; when there isn't, it starts at the top and scrolls, so nothing
+   is pushed above the screen edge (plain justify-content:center would clip the top). */
+.center-col { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.center-col::before, .center-col::after { content: ''; flex: 1 0 0; }
 .center-col > .stack { width: 100%; }
 
 /* ============ Top bar ============ */
@@ -151,6 +164,23 @@ select { width: auto; appearance: none; -webkit-appearance: none; padding-right:
 .big-emoji { font-size: 64px; margin-bottom: 8px; animation: float 3s ease-in-out infinite; }
 #recaptcha-box { position: absolute; }
 
+/* reCAPTCHA image challenge: Google positions it relative to the page, which in a fixed full-screen
+   home-screen app can land under the status bar or off-screen. Pin it inside the visible area. */
+div:has(> iframe[src*="recaptcha"][src*="bframe"]) {
+  position: fixed !important;
+  top: calc(var(--app-top, 0px) + max(env(safe-area-inset-top), 10px)) !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  max-width: calc(100vw - 12px) !important;
+  max-height: calc(var(--app-h, 100dvh) - max(env(safe-area-inset-top), 10px) - max(env(safe-area-inset-bottom), 10px)) !important;
+  overflow: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+/* The floating badge can cover buttons; reCAPTCHA's terms allow hiding it when the notice is shown in the page. */
+.grecaptcha-badge { visibility: hidden !important; }
+.recaptcha-note { font-size: 11px; opacity: 0.8; }
+.recaptcha-note a { color: inherit; }
+
 /* ============ Cards, pills, chips ============ */
 .card {
   background: var(--card); border: 1px solid var(--card-line); border-radius: 22px; padding: 16px;
@@ -193,6 +223,7 @@ select { width: auto; appearance: none; -webkit-appearance: none; padding-right:
 .lights { position: absolute; top: 0; left: 0; right: 0; height: 26px; display: flex; justify-content: space-around; pointer-events: none;
   background: linear-gradient(rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0.45)) 0 max(env(safe-area-inset-top), 0px) / 100% 2px no-repeat;
   padding-top: env(safe-area-inset-top); height: calc(26px + env(safe-area-inset-top)); }
+.home .topbar { margin-top: 10px; } /* clear the light string */
 .lights i { width: 9px; height: 14px; margin-top: 2px; border-radius: 50%; background: var(--c, #f4c542); box-shadow: 0 0 10px var(--c, #f4c542); animation: twinkle 1.4s ease-in-out infinite alternate; }
 .lights i:nth-child(4n+1) { --c: #ff4d4d; } .lights i:nth-child(4n+2) { --c: #4dff88; } .lights i:nth-child(4n+3) { --c: #4dc3ff; }
 @keyframes twinkle { to { opacity: 0.35; box-shadow: none; } }
@@ -248,6 +279,31 @@ select { width: auto; appearance: none; -webkit-appearance: none; padding-right:
 .reveal-gift { font-size: 86px; display: block; transition: transform 0.3s var(--ease); filter: drop-shadow(0 10px 16px rgba(0, 0, 0, 0.35)); }
 .reveal-name { font-size: clamp(32px, 10vw, 46px); font-weight: 900; color: var(--accent2); text-shadow: 0 4px 24px color-mix(in srgb, var(--accent2) 50%, transparent); word-break: break-word; }
 
+/* ============ Avoid people ============ */
+.toggle-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 14px; background: rgba(0, 0, 0, 0.2); border: 1.5px solid var(--card-line); text-align: left; cursor: pointer; flex-shrink: 0; }
+.toggle-row span { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 15px; }
+.toggle-row em { font-style: normal; font-size: 12px; color: var(--muted); }
+.switch { appearance: none; -webkit-appearance: none; flex-shrink: 0; width: 50px; height: 30px; padding: 0; border-radius: 99px; border: 0; background: rgba(255, 255, 255, 0.18); position: relative; cursor: pointer; transition: background 0.25s; }
+.switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); transition: transform 0.3s var(--ease); }
+.switch:checked { background: var(--good); }
+.switch:checked::after { transform: translateX(20px); }
+.switch:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
+.mini-toggle { border: 1px solid var(--card-line); background: rgba(0, 0, 0, 0.25); color: var(--muted); font: 700 12px var(--font); padding: 5px 10px; border-radius: 99px; cursor: pointer; text-transform: none; letter-spacing: 0; transition: background 0.2s, color 0.2s, transform 0.2s var(--ease); }
+.mini-toggle.on { color: var(--ink); background: color-mix(in srgb, var(--good) 28%, transparent); border-color: color-mix(in srgb, var(--good) 50%, transparent); }
+.mini-toggle:active { transform: scale(0.94); }
+.avoid-hint { margin: -4px 0 0; padding: 0 4px; font-size: 13px; color: var(--muted); flex-shrink: 0; }
+.avoid-hint b { color: var(--ink); }
+button.member { font: 700 14px var(--font); color: var(--ink); cursor: pointer; transition: transform 0.2s var(--ease), opacity 0.2s, border-color 0.2s, background 0.2s; }
+button.member:active { transform: scale(0.93); }
+.member.avoided { opacity: 0.6; text-decoration: line-through; border-style: dashed; border-color: color-mix(in srgb, var(--bad) 70%, transparent); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.check { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 14px; background: rgba(0, 0, 0, 0.25); font-weight: 700; font-size: 15px; line-height: 1.4; text-align: left; }
+.check.good { background: color-mix(in srgb, var(--good) 18%, transparent); }
+.check.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); }
+@media (hover: hover) and (pointer: fine) {
+  button.member:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--accent2) 50%, transparent); }
+  .mini-toggle:hover { color: var(--ink); }
+}
+
 /* ============ Push prompt ============ */
 .push-btn { flex-shrink: 0; }
 .push-note { margin: 0; flex-shrink: 0; text-align: center; font-size: 14px; line-height: 1.4; color: var(--muted); padding: 8px 12px; border-radius: 14px; background: rgba(0, 0, 0, 0.2); }
@@ -294,6 +350,25 @@ select { width: auto; appearance: none; -webkit-appearance: none; padding-right:
 @keyframes toast { 0% { opacity: 0; transform: translate(-50%, 10px); } 12%, 85% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; } }
 
 /* Short screens (iPhone SE, landscape): tighten so nothing needs scrolling */
+/* iOS home-screen app: the system blurs a band reaching roughly 15-20pt below the status bar.
+   Keep the lights and top bar clear of it. (--safe-top is the safe area plus that band.) */
+@media (display-mode: standalone) {
+  :root { --safe-top: calc(env(safe-area-inset-top) + 18px); }
+  .screen { padding-top: max(calc(var(--safe-top) + 6px), 12px); }
+  .lights {
+    padding-top: var(--safe-top); height: calc(26px + var(--safe-top));
+    background-position: 0 var(--safe-top);
+  }
+  .sheet { max-height: calc(100% - var(--safe-top) - 8px); }
+}
+
+/* Keyboard open: drop decoration and bottom padding so the form fits above the keyboard. */
+.kb-open .app, .kb-open .sheet-backdrop { top: var(--app-top, 0px); bottom: auto; height: var(--app-h, 100%); }
+.kb-open .big-emoji { display: none; }
+.kb-open .screen { padding-bottom: 10px; }
+.kb-open .sheet { max-height: 96%; padding-bottom: 12px; }
+.kb-open .toast { display: none; }
+
 @media (max-height: 640px) {
   .big-emoji { font-size: 44px; }
   .btn { min-height: 46px; }
