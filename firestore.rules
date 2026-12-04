@@ -1,0 +1,52 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+
+    // Public-to-members display names. Phone numbers are never stored here.
+    match /profiles/{uid} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['displayName', 'updatedAt'])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 1
+        && request.resource.data.displayName.size() <= 30;
+      allow delete: if false;
+    }
+
+    match /groups/{gid} {
+      // Only members can see a group. Joining goes through the joinGroup function.
+      allow read: if signedIn() && request.auth.uid in resource.data.memberIds;
+      // Host may only toggle the lock, and only before the swap.
+      allow update: if signedIn() && request.auth.uid == resource.data.hostUid
+        && resource.data.status == 'open'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['locked'])
+        && request.resource.data.locked is bool;
+      allow create, delete: if false;
+
+      // Each member can read ONLY their own assignment. Not even the host can read others.
+      match /assignments/{uid} {
+        allow read: if signedIn() && request.auth.uid == uid;
+        allow write: if false;
+      }
+
+      // Only the host can see who they've invited.
+      match /invites/{inviteId} {
+        allow read: if signedIn() && request.auth.uid == get(/databases/$(database)/documents/groups/$(gid)).data.hostUid;
+        allow write: if false;
+      }
+    }
+
+    // Each device's push token. Only its owner can see or change it; the server reads it to send alerts.
+    match /users/{uid}/pushTokens/{token} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['createdAt', 'ua']);
+    }
+
+    // Group passwords: server only.
+    match /groupSecrets/{gid} {
+      allow read, write: if false;
+    }
+  }
+}

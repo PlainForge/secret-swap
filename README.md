@@ -1,1 +1,59 @@
-# secret-swap
+# Secret Swap 🎁
+
+Secret gift swaps for any occasion. Built with React + Vite + Firebase (Phone Auth, Firestore, Cloud Functions, Hosting).
+The look follows the calendar: Christmas (Dec 1–26), New Year, Valentine's, Halloween, or a default theme.
+Preview any theme with `?theme=christmas|newyear|valentine|halloween|default`.
+
+## How it works
+
+- **Host:** log in with your phone, fill in host name, group name, description, optional max users and password, and get a 6-character group code.
+  Share the code, or tap **Invite** to text one or more numbers the code, password, and a join link. The host can see who was invited and who joined.
+- **Join:** log in, enter the code (and password if there is one), and pick a display name the first time.
+- **Lock/Unlock:** the host can stop new people from joining.
+- **Start swap:** you need at least 3 members. A Cloud Function shuffles everyone into one circle, so nobody gets themselves. Each person can read **only their own** match (enforced by Firestore rules, so this includes the host). The group locks automatically, and everyone gets a text.
+- **My Groups:** Ongoing and Swapped tabs, with member counts. Tap the gift to reveal your match.
+
+## Setup (one time)
+
+1. Firebase console → **Authentication → Sign-in method → Phone → Enable**.
+   Add test numbers there to develop without real SMS. Add your Hosting domain under **Settings → Authorized domains** if you use a custom domain.
+2. Firebase console → **Firestore Database → Create database** (production mode).
+3. Upgrade the project to the **Blaze** plan. Cloud Functions require it.
+4. (Optional, for real SMS invites and swap texts) create a Twilio account, then:
+
+```powershell
+cp functions/.env.example functions/.env   # fill in TWILIO_* and APP_URL
+```
+
+Without Twilio, invites open the host's own Messages app pre-filled, and swap results are shown in the app only.
+
+## Swap alerts (push notifications)
+
+Members tap **🔔 Notify me when the swap starts** in a group, or turn alerts on in their profile.
+When the host starts the swap, every other member gets a notification. It doesn't say who they got, so nothing is spoiled on a lock screen. Tapping it opens the group.
+
+- **iPhone/iPad:** iOS 16.4+, and only from the home-screen app (Share → Add to Home Screen). In Safari the app shows how to do that instead.
+- **Android, desktop Chrome/Edge/Firefox, macOS Safari:** works in the browser.
+- Optional: set your own key from Firebase console → Project settings → Cloud Messaging → Web Push certificates in `.env.local` as `VITE_FCM_VAPID_KEY=...`. Without it, Firebase's default key is used.
+- Push tokens live in `users/{uid}/pushTokens`, and only their owner can read them. Logging out removes the token for that device.
+
+## Develop
+
+```powershell
+npm install
+cd functions && npm install && cd ..
+npm run dev
+```
+
+## Deploy
+
+```powershell
+npm run deploy        # builds, then deploys hosting + firestore rules + functions
+```
+
+App URL: [https://secret-swap.web.app](https://secret-swap.web.app)
+
+## Add to iPhone home screen
+
+Open the site in Safari → Share → **Add to Home Screen**. It launches full-screen with its own icon.
+Regenerate icons with `npm run icons`.
