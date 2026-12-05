@@ -4,20 +4,26 @@ import { play } from '../lib/sound.js';
 
 const WORDS = ['Secret', 'Swap'];
 
+const start = (onDone) => { play('jingle'); onDone(); };
+const pc = typeof matchMedia === 'function' && matchMedia('(hover: hover) and (pointer: fine)').matches;
+
+// Stays until the person taps, clicks or presses a key: no timer.
 export default function Intro({ onDone }) {
   useEffect(() => {
-    const t = setTimeout(onDone, 2600);
-    return () => clearTimeout(t);
+    const key = (e) => { if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) start(onDone); };
+    addEventListener('keydown', key);
+    return () => removeEventListener('keydown', key);
   }, [onDone]);
 
   let i = 0;
   return (
     <div
       className="intro"
-      onPointerDown={() => { play('jingle'); onDone(); }}
+      onClick={() => start(onDone)}
       role="button"
+      tabIndex={0}
       data-sound="none"
-      aria-label="Skip intro"
+      aria-label="Start"
     >
       <div className="intro-gift" aria-hidden="true">{theme.gift}</div>
       <h1 className="intro-title">
@@ -32,7 +38,7 @@ export default function Intro({ onDone }) {
         ))}
       </h1>
       <p className="intro-tag">{theme.tagline}</p>
-      <div className="intro-hint">tap to start</div>
+      <div className="intro-hint"><span>{pc ? 'Click to start' : 'Tap to start'}</span></div>
     </div>
   );
 }

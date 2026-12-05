@@ -25,9 +25,12 @@ service cloud.firestore {
         && (!('allowExclusions' in request.resource.data) || request.resource.data.allowExclusions is bool);
       allow create, delete: if false;
 
-      // Each member can read ONLY their own assignment. Not even the host can read others.
+      // Each member can read ONLY their own assignment. Not even the host can read others. A member
+      // without an account (a "guest") has theirs shown to the people listed in viewerIds instead:
+      // their family's parents and whoever added them.
       match /assignments/{uid} {
-        allow read: if signedIn() && request.auth.uid == uid;
+        allow read: if signedIn() && (request.auth.uid == uid
+          || request.auth.uid in resource.data.get('viewerIds', []));
         allow write: if false;
       }
 
@@ -45,6 +48,34 @@ service cloud.firestore {
           && request.resource.data.avoid.size() <= 200
           && !(uid in request.resource.data.avoid);
         allow delete: if false;
+      }
+
+      // Each member's wishlist. Every member of the group can read it; only its owner can change it.
+      // A guest's list (someone without an account) is kept by the host, co-hosts, whoever added them,
+      // and the parents of their family.
+      match /wishlists/{uid}/items/{itemId} {
+        function g() { return get(/databases/$(database)/documents/groups/$(gid)).data; }
+        function members() { return g().memberIds; }
+        function keepsGuest() {
+          let grp = g();
+          let guests = grp.get('guests', {});
+          let fam = grp.get('familyOf', {});
+          let me = request.auth.uid;
+          return uid in guests && (me == grp.hostUid || me in grp.get('coHostIds', [])
+            || me == guests[uid].addedBy
+            || (uid in fam && me in fam && fam[me].role == 'parent' && fam[me].family == fam[uid].family));
+        }
+        function canEdit() { return request.auth.uid == uid || keepsGuest(); }
+        function validItem() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['title', 'url', 'createdAt'])
+            && d.title is string && d.title.size() >= 1 && d.title.size() <= 100
+            && (!('url' in d) || d.url == ''
+                || (d.url is string && d.url.size() <= 1000 && d.url.matches('^https?://.+')));
+        }
+        allow read: if signedIn() && request.auth.uid in members();
+        allow create, update: if signedIn() && request.auth.uid in members() && uid in members() && canEdit() && validItem();
+        allow delete: if signedIn() && canEdit();
       }
 
       // Only the host can see who they've invited.

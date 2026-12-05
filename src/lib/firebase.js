@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator } from 'firebase/auth';
-import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator } from 'firebase/firestore';
 import { getFunctions, httpsCallable, connectFunctionsEmulator } from 'firebase/functions';
 
 // Local testing only: `VITE_EMULATORS=1 npx vite` talks to the Firebase emulators (demo project).
@@ -19,7 +19,13 @@ export const app = initializeApp({
 
 export const auth = getAuth(app);
 auth.useDeviceLanguage();
-export const db = getFirestore(app);
+// Keep a copy of what's been loaded on the device (IndexedDB), so groups and wishlists show
+// instantly from the cache and then update live, instead of waiting on the network every time.
+// Works in Safari and home-screen apps; if storage isn't available (e.g. some private modes)
+// Firestore quietly falls back to memory.
+export const db = initializeFirestore(app, {
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+});
 const functions = getFunctions(app);
 if (EMU) {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
@@ -36,6 +42,10 @@ export const api = {
   startSwap: call('startSwap'),
   checkSwap: call('checkSwap'),
   getGroupPassword: call('getGroupPassword'),
+  groupPhones: call('groupPhones'),
+  manageGroup: call('manageGroup'),
+  guestLink: call('guestLink'),
+  revealLink: call('revealLink'),
 };
 
 export const errMsg = (e) =>

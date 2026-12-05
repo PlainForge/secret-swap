@@ -3,7 +3,6 @@ import { setGlobalOptions, logger } from 'firebase-functions/v2';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
-import { getMessaging } from 'firebase-admin/messaging';
 import { randomInt, timingSafeEqual } from 'node:crypto';
 import { findAssignment, diagnose } from './assign.js';
 
@@ -69,6 +68,9 @@ async function pushToUsers(uids, build) {
   }));
 
   let sent = 0;
+  if (!messages.length) return sent;
+  // Loaded only when there's something to send: keeps every function's cold start shorter.
+  const { getMessaging } = await import('firebase-admin/messaging');
   for (let i = 0; i < messages.length; i += 500) {
     const res = await getMessaging().sendEach(messages.slice(i, i + 500));
     res.responses.forEach((r, j) => {
@@ -158,6 +160,353 @@ export const joinGroup = onCall(async (req) => {
   });
 });
 
+// ---------- manageGroup: co-hosts, kicking, modes, families, people without a phone ----------
+// Everything that changes who is in the group, or how it is organised, goes through here so the
+// permission checks live in one place. The group document holds:
+//   coHostIds: [uid]                      co-hosts (picked by the host) can kick and change modes
+//   familyMode: bool
+//   families: { fid: { name, parents, children, relatives } }   the numbers are the room for each role
+//   familyOf: { memberId: { family: fid, role: 'parent'|'child'|'relative' } }
+//   familyRequests: { uid: { family: fid, role, at } }
+//   guests: { guestId: { name, age, addedBy, viaFamily } }       members without an account; they are
+//           in memberIds like everyone else, so they show in the list and take part in the swap.
+const ROLES = ['parent', 'child', 'relative'];
+const ROOM = { parent: 'parents', child: 'children', relative: 'relatives' };
+const ROLE_NAME = { parent: 'parent', child: 'child', relative: 'relative/friend' };
+const ROLE_PLURAL = { parent: 'parents', child: 'children', relative: 'relatives/friends' };
+const fail = (code, msg) => { throw new HttpsError(code, msg); };
+const isGuestId = (id) => typeof id === 'string' && id.startsWith('guest_');
+const isManager = (g, uid) => uid === g.hostUid || (g.coHostIds || []).includes(uid);
+function newGuestId() {
+  let s = 'guest_';
+  for (let i = 0; i < 20; i++) s += 'abcdefghijklmnopqrstuvwxyz0123456789'[randomInt(36)];
+  return s;
+}
+function count(v, min, max, label) {
+  if (v === undefined || v === null || v === '') return 0;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) fail('invalid-argument', `${label} must be between ${min} and ${max}.`);
+  return n;
+}
+
+// Who may see the swap result of someone added into a family (a child or relative without a phone):
+// their family's parents and whoever added them. People the host added on their own get a secret link
+// instead (see guestLink), so nobody in the group, not even the host, can read their result.
+function guestViewers(g, id) {
+  const guest = g.guests?.[id];
+  if (!guest?.viaFamily) return null;
+  const viewers = new Set();
+  const fam = g.familyOf?.[id]?.family;
+  if (fam) {
+    for (const [m, x] of Object.entries(g.familyOf)) {
+      if (x.family === fam && x.role === 'parent' && !isGuestId(m) && g.memberIds.includes(m)) viewers.add(m);
+    }
+  }
+  if (g.memberIds.includes(guest.addedBy)) viewers.add(guest.addedBy);
+  if (!viewers.size) viewers.add(g.hostUid);
+  return [...viewers];
+}
+
+export const manageGroup = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const d = req.data || {};
+  const ref = db.collection('groups').doc(normCode(d.code));
+  let removed = [];
+
+  const result = await db.runTransaction(async (tx) => {
+    removed = [];
+    const snap = await tx.get(ref);
+    if (!snap.exists) fail('not-found', 'Group not found.');
+    const g = snap.data();
+    if (!g.memberIds.includes(uid)) fail('permission-denied', 'You are not in this group.');
+
+    // Working copy; written back as a whole at the end.
+    const s = {
+      memberIds: [...g.memberIds],
+      coHostIds: [...(g.coHostIds || [])],
+      families: { ...(g.families || {}) },
+      familyOf: { ...(g.familyOf || {}) },
+      familyRequests: { ...(g.familyRequests || {}) },
+      guests: { ...(g.guests || {}) },
+      locked: Boolean(g.locked),
+      allowExclusions: Boolean(g.allowExclusions),
+      familyMode: Boolean(g.familyMode),
+    };
+    const manager = isManager(g, uid);
+    const needManager = () => { if (!manager) fail('permission-denied', 'Only the host or a co-host can do that.'); };
+    const needOpen = () => { if (g.status !== 'open') fail('failed-precondition', 'The swap already started.'); };
+    const needFamilies = () => { if (!s.familyMode) fail('failed-precondition', 'Family mode is off.'); };
+    const isParentOf = (who, fid) => s.familyOf[who]?.family === fid && s.familyOf[who]?.role === 'parent';
+    const family = (fid) => s.families[fid] || fail('not-found', 'That family no longer exists.');
+    const member = (id) => { if (!s.memberIds.includes(id)) fail('not-found', "That person isn't in this group anymore."); return id; };
+    const drop = (id) => {
+      s.memberIds = s.memberIds.filter((x) => x !== id);
+      s.coHostIds = s.coHostIds.filter((x) => x !== id);
+      delete s.familyOf[id]; delete s.familyRequests[id]; delete s.guests[id];
+      removed.push(id);
+    };
+    const checkRoom = (fid, role, id) => {
+      const f = family(fid);
+      if (!ROLES.includes(role)) fail('invalid-argument', 'Pick parent, child or relative/friend.');
+      const taken = Object.entries(s.familyOf).filter(([m, x]) => m !== id && x.family === fid && x.role === role).length;
+      if (taken >= (f[ROOM[role]] || 0)) {
+        fail('resource-exhausted', `${f.name} has no room for another ${ROLE_NAME[role]}.`);
+      }
+    };
+    const readFamily = () => {
+      const name = str(d.name, 30);
+      if (!name) fail('invalid-argument', 'Give the family a name.');
+      const f = {
+        name,
+        parents: count(d.parents, 0, 10, 'Parents'),
+        children: count(d.children, 0, 20, 'Children'),
+        relatives: count(d.relatives, 0, 20, 'Relatives/friends'),
+      };
+      if (f.parents + f.children + f.relatives < 1) fail('invalid-argument', 'A family needs room for at least one person.');
+      return f;
+    };
+    let out = {};
+
+    switch (d.action) {
+      case 'setLock': needManager(); s.locked = d.on === true; break;
+      case 'setAvoids': needManager(); needOpen(); s.allowExclusions = d.on === true; break;
+
+      case 'setFamilyMode': {
+        needManager(); needOpen();
+        if (d.on === true) { s.familyMode = true; break; }
+        // Turning it off forgets every family, and deletes everyone who was added into a family.
+        for (const [id, guest] of Object.entries(s.guests)) if (guest.viaFamily) drop(id);
+        s.families = {}; s.familyOf = {}; s.familyRequests = {}; s.familyMode = false;
+        break;
+      }
+
+      case 'setCoHost': {
+        if (uid !== g.hostUid) fail('permission-denied', 'Only the host can pick co-hosts.');
+        const id = member(str(d.memberId, 128));
+        if (id === g.hostUid || isGuestId(id)) fail('invalid-argument', "They can't be a co-host.");
+        s.coHostIds = s.coHostIds.filter((x) => x !== id);
+        if (d.on === true) s.coHostIds.push(id);
+        break;
+      }
+
+      case 'removeMember': {
+        needManager(); needOpen();
+        const id = member(str(d.memberId, 128));
+        if (id === uid) fail('invalid-argument', "You can't remove yourself.");
+        if (id === g.hostUid) fail('permission-denied', "The host can't be removed.");
+        if (s.coHostIds.includes(id) && uid !== g.hostUid) fail('permission-denied', 'Only the host can remove a co-host.');
+        drop(id);
+        break;
+      }
+
+      case 'saveFamily': {
+        needManager(); needOpen(); needFamilies();
+        const f = readFamily();
+        let fid = str(d.familyId, 40);
+        if (fid) {
+          family(fid);
+          for (const role of ROLES) {
+            const used = Object.values(s.familyOf).filter((x) => x.family === fid && x.role === role).length;
+            if (used > f[ROOM[role]]) fail('failed-precondition', `${f.name} already has ${used} ${ROLE_PLURAL[role]}. Move someone out first.`);
+          }
+        } else {
+          if (Object.keys(s.families).length >= 50) fail('resource-exhausted', 'That is a lot of families! The limit is 50.');
+          fid = `f${Date.now().toString(36)}${randomInt(1000)}`;
+        }
+        s.families[fid] = f;
+        out = { familyId: fid };
+        break;
+      }
+
+      case 'deleteFamily': {
+        needManager(); needOpen(); needFamilies();
+        const fid = str(d.familyId, 40);
+        family(fid);
+        for (const [id, x] of Object.entries(s.familyOf)) {
+          if (x.family !== fid) continue;
+          if (s.guests[id]?.viaFamily) drop(id); else delete s.familyOf[id];
+        }
+        for (const [id, r] of Object.entries(s.familyRequests)) if (r.family === fid) delete s.familyRequests[id];
+        delete s.families[fid];
+        break;
+      }
+
+      case 'placeMember': {
+        needManager(); needOpen(); needFamilies();
+        const id = member(str(d.memberId, 128));
+        const fid = str(d.familyId, 40);
+        if (!fid) { delete s.familyOf[id]; break; }
+        const role = str(d.role, 10);
+        checkRoom(fid, role, id);
+        s.familyOf[id] = { family: fid, role };
+        delete s.familyRequests[id];
+        break;
+      }
+
+      case 'removeFromFamily': {
+        needOpen(); needFamilies();
+        const id = member(str(d.memberId, 128));
+        const x = s.familyOf[id];
+        if (!x) fail('failed-precondition', "They aren't in a family.");
+        if (!manager && !(isParentOf(uid, x.family) && x.role !== 'parent' && id !== uid)) {
+          fail('permission-denied', 'Only parents of this family, the host or a co-host can do that.');
+        }
+        // People added into a family have nowhere else to go, so they're removed from the group.
+        if (s.guests[id]?.viaFamily) drop(id); else delete s.familyOf[id];
+        break;
+      }
+
+      case 'addGuest': {
+        needOpen();
+        const name = str(d.name, 30);
+        if (!name) fail('invalid-argument', 'Enter their name.');
+        const age = d.age === undefined || d.age === null || d.age === '' ? null : count(d.age, 0, 120, 'Age');
+        const fid = str(d.familyId, 40) || null;
+        let role = null;
+        if (fid) {
+          needFamilies();
+          role = str(d.role, 10);
+          if (!manager) {
+            if (!isParentOf(uid, fid)) fail('permission-denied', 'Only parents of this family can add people to it.');
+            if (!['child', 'relative'].includes(role)) fail('invalid-argument', 'Parents can add children or relatives/friends.');
+          }
+        } else needManager();
+        if (g.maxUsers && s.memberIds.length >= g.maxUsers) fail('resource-exhausted', 'This group is full.');
+        if (Object.keys(s.guests).length >= 100) fail('resource-exhausted', 'The limit is 100 people without a phone.');
+        const id = newGuestId();
+        if (fid) checkRoom(fid, role, id);
+        s.guests[id] = { name, age, addedBy: uid, viaFamily: Boolean(fid) };
+        s.memberIds.push(id);
+        if (fid) s.familyOf[id] = { family: fid, role };
+        out = { memberId: id };
+        break;
+      }
+
+      case 'requestFamily': {
+        needOpen(); needFamilies();
+        const fid = str(d.familyId, 40);
+        const role = str(d.role, 10);
+        if (s.familyOf[uid]) fail('failed-precondition', "You're already in a family.");
+        checkRoom(fid, role, uid);
+        s.familyRequests[uid] = { family: fid, role, at: Date.now() };
+        break;
+      }
+
+      case 'cancelRequest': delete s.familyRequests[uid]; break;
+
+      case 'answerRequest': {
+        needOpen(); needFamilies();
+        const id = str(d.memberId, 128);
+        const r = s.familyRequests[id] || fail('not-found', 'That request is gone.');
+        if (!manager && !isParentOf(uid, r.family)) fail('permission-denied', 'Only parents of this family can answer.');
+        delete s.familyRequests[id];
+        if (d.approve === true) {
+          member(id);
+          if (s.familyOf[id]) fail('failed-precondition', "They're already in a family.");
+          checkRoom(r.family, r.role, id);
+          s.familyOf[id] = { family: r.family, role: r.role };
+        }
+        break;
+      }
+
+      default: fail('invalid-argument', 'Unknown action.');
+    }
+
+    // Anyone no longer a member can't be a parent, co-host or requester.
+    for (const id of Object.keys(s.familyOf)) if (!s.memberIds.includes(id)) delete s.familyOf[id];
+    tx.update(ref, { ...s, memberCount: s.memberIds.length });
+    for (const id of removed) tx.delete(ref.collection('exclusions').doc(id));
+    return out;
+  });
+
+  // Removed people's wishlists and secret links go too (outside the transaction: it can be many documents).
+  await Promise.all(removed.map((id) => db.recursiveDelete(ref.collection('wishlists').doc(id)).catch((e) => logger.warn('wishlist cleanup', e.message))));
+  if (removed.some(isGuestId)) await dropGuestLinks(ref.id, removed).catch((e) => logger.warn('link cleanup', e.message));
+  return { ok: true, ...result };
+});
+
+// ---------- secret links for people without a phone ----------
+// groupSecrets/{code}.guestTokens maps guestId -> token, and revealTokens/{token} points back at the
+// group and guest. Both are server-only, so the link is the only way to see that person's result.
+async function dropGuestLinks(code, ids) {
+  const secretRef = db.collection('groupSecrets').doc(code);
+  const tokens = (await secretRef.get()).data()?.guestTokens || {};
+  const batch = db.batch();
+  for (const id of ids) {
+    if (!tokens[id]) continue;
+    batch.delete(db.collection('revealTokens').doc(tokens[id]));
+    batch.set(secretRef, { guestTokens: { [id]: FieldValue.delete() } }, { merge: true });
+  }
+  await batch.commit();
+}
+
+export const guestLink = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const code = normCode(req.data?.code);
+  const id = str(req.data?.memberId, 128);
+  const ref = db.collection('groups').doc(code);
+  const secretRef = db.collection('groupSecrets').doc(code);
+  const token = await db.runTransaction(async (tx) => {
+    const [snap, secret] = await Promise.all([tx.get(ref), tx.get(secretRef)]);
+    if (!snap.exists) fail('not-found', 'Group not found.');
+    const g = snap.data();
+    const guest = g.guests?.[id];
+    if (!guest || !g.memberIds.includes(id)) fail('not-found', "That person isn't in this group anymore.");
+    if (guest.viaFamily) fail('failed-precondition', "Their family's parents see their result in the app.");
+    if (!isManager(g, uid) && guest.addedBy !== uid) fail('permission-denied', 'Only the host, a co-host or whoever added them can share their link.');
+    const existing = secret.data()?.guestTokens?.[id];
+    if (existing) return existing;
+    let t = '';
+    for (let i = 0; i < 32; i++) t += 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[randomInt(56)];
+    tx.set(secretRef, { guestTokens: { [id]: t } }, { merge: true });
+    tx.set(db.collection('revealTokens').doc(t), { code, guestId: id, createdAt: FieldValue.serverTimestamp() });
+    return t;
+  });
+  return { token, url: `${appUrl()}/r/${token}` };
+});
+
+// Opened by the person themselves: no account needed, the link is the key.
+export const revealLink = onCall(async (req) => {
+  const token = str(req.data?.token, 64);
+  const nope = () => fail('not-found', "This link doesn't work anymore. Ask the host for a new one.");
+  if (!/^[A-Za-z0-9]{32}$/.test(token)) nope();
+  const t = await db.collection('revealTokens').doc(token).get();
+  if (!t.exists) nope();
+  const { code, guestId } = t.data();
+  const ref = db.collection('groups').doc(code);
+  const snap = await ref.get();
+  const g = snap.data();
+  if (!g || !g.memberIds.includes(guestId) || !g.guests?.[guestId]) nope();
+  const base = { groupName: g.name, hostName: g.hostName, name: g.guests[guestId].name };
+  if (g.status !== 'swapped') return { ...base, ready: false };
+  const a = (await ref.collection('assignments').doc(guestId).get()).data();
+  if (!a) return { ...base, ready: true, receiverName: null };
+  // Their giftee's wishlist, so they know what to get.
+  const items = g.memberIds.includes(a.receiverUid)
+    ? (await ref.collection('wishlists').doc(a.receiverUid).collection('items').limit(100).get()).docs
+      .map((d) => ({ title: d.data().title, url: d.data().url || '', at: d.data().createdAt?.toMillis?.() || 0 }))
+      .sort((x, y) => x.at - y.at).map(({ title, url }) => ({ title, url }))
+    : [];
+  return { ...base, ready: true, receiverName: a.receiverName, wishlist: items };
+});
+
+// ---------- groupPhones (members only) ----------
+// Verified phone numbers of everyone in a group, read from Firebase Auth so they're never stored in
+// Firestore and are always current. Only members of the group can ask.
+export const groupPhones = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const snap = await db.collection('groups').doc(normCode(req.data?.code)).get();
+  const ids = snap.exists ? snap.data().memberIds : [];
+  if (!ids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in this group.');
+  const phones = {};
+  const accounts = ids.filter((id) => !isGuestId(id)); // people without an account have no number
+  for (let i = 0; i < accounts.length; i += 100) { // getUsers takes at most 100 ids per call
+    const { users } = await getAuth().getUsers(accounts.slice(i, i + 100).map((id) => ({ uid: id })));
+    users.forEach((u) => { if (u.phoneNumber) phones[u.uid] = u.phoneNumber; });
+  }
+  return { phones };
+});
+
 // ---------- groupInfo (does a code need a password? used before joining) ----------
 export const peekGroup = onCall(async (req) => {
   requireAuth(req);
@@ -226,28 +575,53 @@ async function loadSwapInputs(get, ref, g) {
     // Avoids only count while the host has the option on.
     g.allowExclusions ? Promise.all(ids.map((id) => get(ref.collection('exclusions').doc(id)))) : [],
   ]);
-  const names = Object.fromEntries(ids.map((id, i) => [id, profiles[i].data()?.displayName || 'Someone']));
+  const names = Object.fromEntries(ids.map((id, i) => [id, g.guests?.[id]?.name || profiles[i].data()?.displayName || 'Someone']));
   const avoid = {};
+  const block = (giver, receiver) => (avoid[giver] ||= new Set()).add(receiver);
   exclusions.forEach((snap, i) => {
     // Ignore anyone who has since left the group, and yourself.
-    const list = (snap.data()?.avoid || []).filter((x) => memberSet.has(x) && x !== ids[i]);
-    if (list.length) avoid[ids[i]] = new Set(list);
+    (snap.data()?.avoid || []).filter((x) => memberSet.has(x) && x !== ids[i]).forEach((x) => block(ids[i], x));
   });
-  return { ids, names, avoid };
+  const avoiders = Object.keys(avoid).length;
+  // Family mode: nobody draws someone from their own family.
+  const families = familyGroups(g).filter((f) => f.ids.length > 1);
+  for (const f of families) for (const a of f.ids) for (const b of f.ids) if (a !== b) block(a, b);
+  return { ids, names, avoid, avoiders, families };
 }
 
-function explainImpossible(ids, names, avoid) {
+// Members of each family (family mode only), largest first.
+function familyGroups(g) {
+  if (!g.familyMode) return [];
+  const by = {};
+  for (const [id, x] of Object.entries(g.familyOf || {})) {
+    if (g.memberIds.includes(id) && g.families?.[x.family]) (by[x.family] ||= []).push(id);
+  }
+  return Object.entries(by).map(([fid, ids]) => ({ fid, name: g.families[fid].name, ids })).sort((a, b) => b.ids.length - a.ids.length);
+}
+
+function explainImpossible(ids, names, avoid, families = []) {
+  // Everyone in a family needs someone outside it to draw, so no family can be more than half the group.
+  const big = families.find((f) => f.ids.length * 2 > ids.length);
+  if (big) {
+    return {
+      message: `${big.name} has ${big.ids.length} of the ${ids.length} people, and family members can't draw each other. ` +
+        'No family can be more than half the group: add more people or move someone out of that family.',
+      avoidsEveryone: [], avoidedByEveryone: 0,
+    };
+  }
   const { avoidsEveryone, avoidedByEveryone } = diagnose(ids, avoid);
   const parts = [];
   if (avoidsEveryone.length) {
     const who = avoidsEveryone.map((id) => names[id]).join(', ');
-    parts.push(`${who} ${avoidsEveryone.length === 1 ? 'is' : 'are'} avoiding everyone.`);
+    parts.push(families.length
+      ? `${who} ${avoidsEveryone.length === 1 ? 'has' : 'have'} nobody left to draw outside their family.`
+      : `${who} ${avoidsEveryone.length === 1 ? 'is' : 'are'} avoiding everyone.`);
   }
   if (avoidedByEveryone) {
     parts.push(`${avoidedByEveryone === 1 ? 'Someone has' : `${avoidedByEveryone} people have`} been avoided by everyone else.`);
   }
   if (!parts.length) parts.push('The avoid choices leave no way to match everyone.');
-  parts.push('Ask members to remove some avoids, or turn avoids off.');
+  parts.push(families.length ? 'Ask members to remove some avoids, turn avoids off, or rearrange the families.' : 'Ask members to remove some avoids, or turn avoids off.');
   return { message: parts.join(' '), avoidsEveryone: avoidsEveryone.map((id) => names[id]), avoidedByEveryone };
 }
 
@@ -257,10 +631,10 @@ export const checkSwap = onCall(async (req) => {
   const { ref, g } = await loadHostGroup(uid, normCode(req.data?.code));
   if (g.status !== 'open') return { ok: false, message: 'The swap already started.' };
   if (g.memberIds.length < 3) return { ok: false, message: 'You need at least 3 people to swap.' };
-  const { ids, names, avoid } = await loadSwapInputs((d) => d.get(), ref, g);
-  const avoiders = Object.keys(avoid).length;
-  if (findAssignment(ids, avoid)) return { ok: true, avoiders };
-  return { ok: false, avoiders, ...explainImpossible(ids, names, avoid) };
+  const { ids, names, avoid, avoiders, families } = await loadSwapInputs((d) => d.get(), ref, g);
+  const familiesApart = families.length;
+  if (findAssignment(ids, avoid)) return { ok: true, avoiders, familiesApart };
+  return { ok: false, avoiders, familiesApart, ...explainImpossible(ids, names, avoid, families) };
 });
 
 // ---------- startSwap (host only) ----------
@@ -278,21 +652,23 @@ export const startSwap = onCall(async (req) => {
     if (g.memberIds.length < 3) throw new HttpsError('failed-precondition', 'You need at least 3 people to swap.');
 
     // All reads (profiles + avoids) happen before any write, as transactions require.
-    const { ids, names, avoid } = await loadSwapInputs((d) => tx.get(d), ref, g);
-    // Nobody draws themselves or anyone they chose to avoid (see assign.js).
+    const { ids, names, avoid, families } = await loadSwapInputs((d) => tx.get(d), ref, g);
+    // Nobody draws themselves, anyone they chose to avoid, or their own family (see assign.js).
     const pairs = findAssignment(ids, avoid);
-    if (!pairs) throw new HttpsError('failed-precondition', explainImpossible(ids, names, avoid).message);
+    if (!pairs) throw new HttpsError('failed-precondition', explainImpossible(ids, names, avoid, families).message);
 
     ids.forEach((giver) => {
       const receiver = pairs[giver];
+      const viewers = guestViewers(g, giver); // people without an account: shown to their parents / adder
       tx.set(ref.collection('assignments').doc(giver), {
         receiverUid: receiver,
         receiverName: names[receiver],
+        ...(viewers ? { giverName: names[giver], viewerIds: viewers } : {}),
         createdAt: FieldValue.serverTimestamp(),
       });
     });
     tx.update(ref, { status: 'swapped', locked: true, swappedAt: FieldValue.serverTimestamp() });
-    return { members: ids.map((id) => ({ uid: id, name: names[id], receiver: names[pairs[id]] })), g };
+    return { members: ids.filter((id) => !isGuestId(id)).map((id) => ({ uid: id, name: names[id], receiver: names[pairs[id]] })), g };
   });
 
   // Push alert to everyone except the host, who just pressed Start and is looking at the result.

@@ -13,16 +13,18 @@ import HostForm from './components/HostForm.jsx';
 import Join from './components/Join.jsx';
 import MyGroups from './components/MyGroups.jsx';
 import GroupView from './components/GroupView.jsx';
+import RevealLink from './components/RevealLink.jsx';
 import ProfileSheet from './components/ProfileSheet.jsx';
 import { Screen, Spinner } from './components/ui.jsx';
 
-// --- tiny router: / , /host, /join, /join/CODE, /groups, /g/CODE ---
+// --- tiny router: / , /host, /join, /join/CODE, /groups, /g/CODE, /r/TOKEN (secret link, no login) ---
 function parse(path = location.pathname) {
   const [, a, b] = path.split('/');
   if (a === 'host') return { name: 'host' };
   if (a === 'groups') return { name: 'groups' };
   if (a === 'join') return { name: 'join', code: (b || '').toUpperCase() };
   if (a === 'g' && b) return { name: 'group', code: b.toUpperCase() };
+  if (a === 'r' && b) return { name: 'reveal', token: b };
   return { name: 'home' };
 }
 function toPath(r) {
@@ -39,8 +41,9 @@ const REASON = {
 };
 
 export default function App() {
-  const [intro, setIntro] = useState(() => sessionStorage.getItem('ss-intro') !== '1');
   const [route, setRoute] = useState(parse);
+  // Secret links skip the intro: whoever opens one just wants to see who they got.
+  const [intro, setIntro] = useState(() => sessionStorage.getItem('ss-intro') !== '1' && parse().name !== 'reveal');
   const [user, setUser] = useState(undefined);
   const [profile, setProfile] = useState(undefined);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -71,6 +74,7 @@ export default function App() {
   let view;
   const home = () => go({ name: 'home' });
   if (intro) view = <Intro onDone={endIntro} />;
+  else if (route.name === 'reveal') view = <RevealLink token={route.token} />;
   else if (route.name === 'home') view = <Home go={go} profile={profile} onProfile={() => setProfileOpen(true)} />;
   else if (user === undefined || (user && profile === undefined)) view = <div className="screen center-col"><Spinner /></div>;
   else if (!user) view = <Login onBack={home} reason={REASON[route.name]} />;

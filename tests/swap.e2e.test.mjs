@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initializeApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, signInAnonymously } from 'firebase/auth';
-import { getFirestore, connectFirestoreEmulator, doc, setDoc, getDoc, updateDoc, terminate } from 'firebase/firestore';
+import { getFirestore, connectFirestoreEmulator, doc, setDoc, getDoc, getDocs, updateDoc, deleteDoc, collection, query, where, terminate } from 'firebase/firestore';
 import { getFunctions, connectFunctionsEmulator, httpsCallable } from 'firebase/functions';
 
 const apps = [];
@@ -67,6 +67,35 @@ test('only the host can switch avoids on; then members can save their own (priva
   await denied(setDoc(avoidRef(cal, code, bea.uid), { avoid: [] })); // or overwrite it
   await denied(setAvoid(bea, code, [bea]));             // can't list yourself
   await denied(setDoc(avoidRef(dan, code), { avoid: [], sneaky: 1 })); // no extra fields
+});
+
+test('wishlists: members can read each other\'s, only the owner can change theirs, outsiders see nothing', async () => {
+  const { code, people: [host, bea] } = await makeGroup(['Ana', 'Bea']);
+  const outsider = await user('Zed');
+  const items = (u, owner = u.uid) => collection(u.db, 'groups', code, 'wishlists', owner, 'items');
+  const wish = (u, id, data, owner = u.uid) => setDoc(doc(items(u, owner), id), data);
+
+  await wish(bea, 'w1', { title: 'Cozy socks', url: '' });
+  await wish(bea, 'w2', { title: 'A book', url: 'https://example.com/book' });
+  const seen = (await getDocs(items(host, bea.uid))).docs.map((d) => d.data().title).sort();
+  assert.deepEqual(seen, ['A book', 'Cozy socks']);                       // other members can read it
+
+  await denied(wish(host, 'x', { title: 'Hijack', url: '' }, bea.uid));     // can't add to someone else's
+  await denied(deleteDoc(doc(items(host, bea.uid), 'w1')));                // or delete from it
+  await denied(getDocs(items(outsider, bea.uid)));                         // non-members can't read
+  await denied(wish(outsider, 'w', { title: 'Hi', url: '' }));              // or write in a group they're not in
+  await denied(wish(bea, 'bad1', { title: '', url: '' }));                  // title required
+  await denied(wish(bea, 'bad2', { title: 'x', url: 'javascript:alert(1)' })); // only web links
+  await denied(wish(bea, 'bad3', { title: 'x', url: '', sneaky: 1 }));     // no extra fields
+  await deleteDoc(doc(items(bea), 'w1'));                                   // owner can delete
+  assert.equal((await getDocs(items(bea))).size, 1);
+});
+
+test('groupPhones: only members can ask for the group phone numbers', async () => {
+  const { code, host } = await makeGroup(['Ana', 'Bea']);
+  const outsider = await user('Zed');
+  assert.equal(typeof (await host.call('groupPhones', { code })).phones, 'object');
+  await assert.rejects(outsider.call('groupPhones', { code }), /not in this group|permission/i);
 });
 
 test('only the host can run checkSwap', async () => {
@@ -140,6 +169,132 @@ test('swap without avoids still works for a normal group (regression)', async ()
   await assert.rejects((await user('Gus')).call('joinGroup', { code, password: 'nope' }), /Wrong password/);
   await host.call('startSwap', { code });
   assertValidSwap(people, await assignments(people, code));
+});
+
+const manage = (u, code, action, data = {}) => u.call('manageGroup', { code, action, ...data });
+const groupDoc = async (u, code) => (await getDoc(doc(u.db, 'groups', code))).data();
+const rejects = (p, re) => assert.rejects(p, (e) => re.test(e.message));
+
+test('co-hosts: only the host picks them; they can kick and change modes but not kick the host', async () => {
+  const { code, people: [host, bea, cal, dan] } = await makeGroup(['Ana', 'Bea', 'Cal', 'Dan']);
+  await rejects(manage(bea, code, 'setLock', { on: true }), /host or a co-host/);
+  await rejects(manage(bea, code, 'setCoHost', { memberId: cal.uid, on: true }), /Only the host/);
+  await manage(host, code, 'setCoHost', { memberId: bea.uid, on: true });
+  await manage(bea, code, 'setLock', { on: true });
+  await manage(bea, code, 'setAvoids', { on: true });
+  let g = await groupDoc(host, code);
+  assert.equal(g.locked, true); assert.equal(g.allowExclusions, true);
+  await rejects(manage(bea, code, 'removeMember', { memberId: host.uid }), /host can't be removed/);
+  await manage(bea, code, 'removeMember', { memberId: dan.uid });
+  g = await groupDoc(host, code);
+  assert.ok(!g.memberIds.includes(dan.uid)); assert.equal(g.memberCount, 3);
+  await denied(getDoc(doc(dan.db, 'groups', code)));                         // kicked: can't see it anymore
+  await manage(host, code, 'setCoHost', { memberId: cal.uid, on: true });
+  await rejects(manage(bea, code, 'removeMember', { memberId: cal.uid }), /Only the host can remove a co-host/);
+});
+
+test('families: rooms, moving people, parents adding children, requests, and turning it off', async () => {
+  const { code, people: [host, pam, kid, eve] } = await makeGroup(['Ana', 'Pam', 'Kid', 'Eve']);
+  await rejects(manage(host, code, 'saveFamily', { name: 'Smith', parents: 1, children: 2 }), /Family mode is off/);
+  await manage(host, code, 'setFamilyMode', { on: true });
+  const { familyId } = await manage(host, code, 'saveFamily', { name: 'Smith', parents: 1, children: 2, relatives: 0 });
+  await manage(host, code, 'placeMember', { memberId: pam.uid, familyId, role: 'parent' });
+  await rejects(manage(host, code, 'placeMember', { memberId: eve.uid, familyId, role: 'parent' }), /no room/);
+  await rejects(manage(host, code, 'placeMember', { memberId: eve.uid, familyId, role: 'relative' }), /no room/);
+
+  // A parent adds a child without a phone, and keeps their wishlist.
+  const { memberId: tim } = await manage(pam, code, 'addGuest', { familyId, role: 'child', name: 'Tim', age: 7 });
+  await rejects(manage(pam, code, 'addGuest', { familyId, role: 'parent', name: 'X' }), /children or relatives/);
+  await rejects(manage(eve, code, 'addGuest', { familyId, role: 'child', name: 'X' }), /Only parents/);
+  await setDoc(doc(pam.db, 'groups', code, 'wishlists', tim, 'items', 'w'), { title: 'Lego', url: '' });
+  await denied(setDoc(doc(eve.db, 'groups', code, 'wishlists', tim, 'items', 'w2'), { title: 'Nope', url: '' }));
+  let g = await groupDoc(host, code);
+  assert.equal(g.guests[tim].age, 7); assert.ok(g.memberIds.includes(tim)); assert.equal(g.memberCount, 5);
+
+  // Requests: no room for relatives, room for a child; parents approve, others can't.
+  await rejects(manage(kid, code, 'requestFamily', { familyId, role: 'relative' }), /no room/);
+  await manage(kid, code, 'requestFamily', { familyId, role: 'child' });
+  await rejects(manage(eve, code, 'answerRequest', { memberId: kid.uid, approve: true }), /Only parents/);
+  await manage(pam, code, 'answerRequest', { memberId: kid.uid, approve: true });
+  g = await groupDoc(host, code);
+  assert.deepEqual(g.familyOf[kid.uid], { family: familyId, role: 'child' });
+  // Parents remove a child with an account from the family (stays in the group), but not other parents.
+  await manage(pam, code, 'removeFromFamily', { memberId: kid.uid });
+  await rejects(manage(eve, code, 'removeFromFamily', { memberId: pam.uid }), /Only parents/);
+  // Host makes the parent not a parent anymore (after making room for a relative).
+  await manage(host, code, 'saveFamily', { familyId, name: 'Smith', parents: 1, children: 2, relatives: 1 });
+  await manage(host, code, 'placeMember', { memberId: pam.uid, familyId, role: 'relative' });
+  assert.equal((await groupDoc(host, code)).familyOf[pam.uid].role, 'relative');
+  await rejects(manage(host, code, 'saveFamily', { familyId, name: 'Smith', parents: 1, children: 0, relatives: 1 }), /already has 1 children/);
+
+  // Turning family mode off deletes families and the people added into them.
+  await manage(host, code, 'setFamilyMode', { on: false });
+  g = await groupDoc(host, code);
+  assert.equal(g.familyMode, false); assert.deepEqual(g.families, {}); assert.deepEqual(g.familyOf, {});
+  assert.ok(!g.memberIds.includes(tim)); assert.equal(g.memberCount, 4);
+});
+
+test('family mode: nobody draws their own family; a family over half the group is explained', async () => {
+  for (let run = 0; run < 5; run++) {
+    const { code, host, people } = await makeGroup(['Ana', 'Ben', 'Cy', 'Di', 'Ed', 'Flo']);
+    await manage(host, code, 'setFamilyMode', { on: true });
+    const { familyId: a } = await manage(host, code, 'saveFamily', { name: 'Ames', parents: 2, children: 1 });
+    const { familyId: b } = await manage(host, code, 'saveFamily', { name: 'Bell', parents: 2 });
+    const famOf = {};
+    for (const [p, f, role] of [[people[0], a, 'parent'], [people[1], a, 'parent'], [people[2], a, 'child'], [people[3], b, 'parent'], [people[4], b, 'parent']]) {
+      await manage(host, code, 'placeMember', { memberId: p.uid, familyId: f, role }); famOf[p.uid] = f;
+    }
+    const check = await host.call('checkSwap', { code });
+    assert.equal(check.ok, true); assert.equal(check.familiesApart, 2);
+    await host.call('startSwap', { code });
+    const pairs = await assignments(people, code);
+    assertValidSwap(people, pairs);
+    for (const [giver, receiver] of Object.entries(pairs)) {
+      if (famOf[giver]) assert.notEqual(famOf[giver], famOf[receiver], 'drew someone from their own family');
+    }
+  }
+  const { code, host, people } = await makeGroup(['Ana', 'Ben', 'Cy', 'Di']);
+  await manage(host, code, 'setFamilyMode', { on: true });
+  const { familyId } = await manage(host, code, 'saveFamily', { name: 'Big', parents: 3 });
+  for (const p of people.slice(0, 3)) await manage(host, code, 'placeMember', { memberId: p.uid, familyId, role: 'parent' });
+  const check = await host.call('checkSwap', { code });
+  assert.equal(check.ok, false); assert.match(check.message, /Big has 3 of the 4 people/);
+});
+
+test('people the host adds without a phone get a secret link; nobody in the group can read their result', async () => {
+  const { code, host, people: [, bea] } = await makeGroup(['Ana', 'Bea']);
+  const outsider = await user('Zed');
+  const { memberId: gus } = await manage(host, code, 'addGuest', { name: 'Gus' });
+  await rejects(manage(bea, code, 'addGuest', { name: 'Nope' }), /host or a co-host/);
+  await rejects(bea.call('guestLink', { code, memberId: gus }), /Only the host/);
+  const { token, url } = await host.call('guestLink', { code, memberId: gus });
+  assert.match(url, new RegExp(`/r/${token}$`));
+  assert.equal((await host.call('guestLink', { code, memberId: gus })).token, token); // same link every time
+  assert.deepEqual(await outsider.call('revealLink', { token }), { groupName: 'Test swap', hostName: 'Ana', name: 'Gus', ready: false });
+
+  await setDoc(doc(bea.db, 'groups', code, 'wishlists', bea.uid, 'items', 'w'), { title: 'Tea', url: '' });
+  await host.call('startSwap', { code });
+  await denied(getDoc(doc(host.db, 'groups', code, 'assignments', gus)));     // not even the host
+  const viewers = await getDocs(query(collection(host.db, 'groups', code, 'assignments'), where('viewerIds', 'array-contains', host.uid)));
+  assert.equal(viewers.size, 0);
+  const r = await outsider.call('revealLink', { token });
+  assert.equal(r.ready, true); assert.ok(['Ana', 'Bea'].includes(r.receiverName));
+  if (r.receiverName === 'Bea') assert.deepEqual(r.wishlist, [{ title: 'Tea', url: '' }]);
+  await rejects(outsider.call('revealLink', { token: 'x'.repeat(32) }), /doesn't work/);
+});
+
+test('children added by parents: their parents see who they drew', async () => {
+  const { code, host, people: [, pam, cal] } = await makeGroup(['Ana', 'Pam', 'Cal']);
+  await manage(host, code, 'setFamilyMode', { on: true });
+  const { familyId } = await manage(host, code, 'saveFamily', { name: 'Smith', parents: 1, children: 1 });
+  await manage(host, code, 'placeMember', { memberId: pam.uid, familyId, role: 'parent' });
+  const { memberId: tim } = await manage(pam, code, 'addGuest', { familyId, role: 'child', name: 'Tim' });
+  await rejects(pam.call('guestLink', { code, memberId: tim }), /parents see their result/);
+  await host.call('startSwap', { code });
+  const a = (await getDoc(doc(pam.db, 'groups', code, 'assignments', tim))).data();
+  assert.equal(a.giverName, 'Tim'); assert.notEqual(a.receiverUid, pam.uid);   // not his own family
+  await denied(getDoc(doc(cal.db, 'groups', code, 'assignments', tim)));
+  await denied(getDoc(doc(host.db, 'groups', code, 'assignments', tim)));
 });
 
 test.after(() => Promise.all(apps.map((db) => terminate(db))));
