@@ -69,6 +69,31 @@ npm run deploy        # builds, then deploys hosting + firestore rules + functio
 
 App URL: [https://secret-swap.web.app](https://secret-swap.web.app)
 
+### Automatic deploys (GitHub Actions)
+
+Every push to `main` runs [.github/workflows/deploy.yml](.github/workflows/deploy.yml):
+
+1. **Tests:** unit tests plus end-to-end tests in the Firebase emulators. If anything fails, nothing is deployed.
+2. **Deploy:** `npm run deploy -- --force --non-interactive`. `--force` is needed because nobody is there to answer prompts. It also means functions removed from the code are deleted from Firebase.
+
+You can also start a run by hand: **Actions → Deploy to Firebase → Run workflow**.
+
+One-time setup:
+
+1. Google Cloud console → **IAM & Admin → Service accounts** (project `secret-swap`) → **Create service account**, e.g. `github-deploy`. Grant it:
+   - Firebase Admin
+   - Cloud Functions Admin
+   - Service Account User
+   - Artifact Registry Administrator
+   - API Keys Viewer
+   - Service Usage Consumer
+
+   If a deploy fails with "permission denied", the log names the missing permission; add the role that has it.
+2. On that service account: **Keys → Add key → Create new key → JSON**. A file downloads.
+3. GitHub repo → **Settings → Secrets and variables → Actions → New repository secret**:
+   - `FIREBASE_SERVICE_ACCOUNT`: paste the whole JSON file. Then delete the downloaded file.
+   - `FUNCTIONS_ENV` (optional): paste the contents of `functions/.env` (Twilio settings). Without it, CI deploys the functions with no Twilio settings, so texting stays off.
+
 ## Add to iPhone home screen
 
 Open the site in Safari → Share → **Add to Home Screen**. It launches full-screen with its own icon.
