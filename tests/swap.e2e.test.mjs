@@ -297,4 +297,14 @@ test('children added by parents: their parents see who they drew', async () => {
   await denied(getDoc(doc(host.db, 'groups', code, 'assignments', tim)));
 });
 
+test('renaming yourself updates the host name on every group you host', async () => {
+  const { code, host, people: [, bea] } = await makeGroup(['Ana', 'Bea']);
+  await setDoc(doc(host.db, 'profiles', host.uid), { displayName: 'Anabel' });
+  assert.equal((await host.call('syncMyName', {})).updated, 1);
+  assert.equal((await groupDoc(bea, code)).hostName, 'Anabel');
+  assert.equal((await host.call('peekGroup', { code })).hostName, 'Anabel');
+  assert.equal((await bea.call('syncMyName', {})).updated, 0);                  // Bea hosts nothing
+  await denied(updateDoc(doc(host.db, 'groups', code), { hostName: 'Fake' }));  // only via the server
+});
+
 test.after(() => Promise.all(apps.map((db) => terminate(db))));

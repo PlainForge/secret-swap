@@ -46,6 +46,7 @@ export const api = {
   manageGroup: call('manageGroup'),
   guestLink: call('guestLink'),
   revealLink: call('revealLink'),
+  syncMyName: call('syncMyName'),
 };
 
 export const errMsg = (e) =>

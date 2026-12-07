@@ -64,6 +64,10 @@ export default function GroupView({ go, code, fresh }) {
     }).catch(() => {});
     return () => { live = false; };
   }, [memberKey, code]);
+  const myName = names[uid];
+  useEffect(() => {
+    if (isHost && myName && g?.hostName && g.hostName !== myName) api.syncMyName().catch(() => {});
+  }, [isHost, myName, g?.hostName]);
   const myWishes = useWishlist(isMember ? code : null, uid).items;
   // Start loading the wishlists you're most likely to open, before you tap.
   useEffect(() => { if (isMember) prefetchWishlist(code, uid); }, [isMember, code, uid]);
@@ -137,6 +141,7 @@ export default function GroupView({ go, code, fresh }) {
   };
 
   const m = groupModel(g, names, uid);
+  const hostName = names[g.hostUid] || g.hostName; // live profile name, so renames show at once
   const manager = m.me.manager;
   const q = memberSearch.trim().toLowerCase();
   const matches = (id) => !q || m.name(id).toLowerCase().includes(q);
@@ -240,7 +245,7 @@ export default function GroupView({ go, code, fresh }) {
   const footer = swapped ? null : isHost ? (
     <button className="btn primary" onClick={openStart}>{theme.gift} Start the swap</button>
   ) : (
-    <p className="waiting"><span className="dot-pulse" /> Waiting for {g.hostName} to start the swap…</p>
+    <p className="waiting"><span className="dot-pulse" /> Waiting for {hostName} to start the swap…</p>
   );
 
   return (
@@ -273,7 +278,7 @@ export default function GroupView({ go, code, fresh }) {
         <div className="card group-info">
           <div className="gi-top">
             <div className="gi-meta">
-              <span className="gi-host">👑 Hosted by <b>{g.hostName}</b></span>
+              <span className="gi-host">👑 Hosted by <b>{hostName}</b></span>
               <span className="gi-sub">{g.memberCount}{g.maxUsers ? ` / ${g.maxUsers}` : ''} {g.memberCount === 1 ? 'member' : 'members'}{m.isCoHost(uid) ? ' · ⭐ You\'re a co-host' : ''}</span>
             </div>
             <span className={`pill ${status.cls}`}>{status.text}</span>

@@ -4,11 +4,12 @@ import { api, errMsg } from '../lib/firebase.js';
 import { play } from '../lib/sound.js';
 import { Sheet } from './ui.jsx';
 import { FamilyPicker } from './FamilyParts.jsx';
+import NameSetup from './NameSetup.jsx';
 
 // What you can do with one person in the group. The options depend on who you are (host, co-host,
 // parent of their family) and who they are; the server checks all of it again.
 export default function MemberSheet({ open, onClose, m, id, act, onWishlist, canAvoid, avoided, onToggleAvoid, onToast }) {
-  const [view, setView] = useState('menu'); // menu | move | join | kick
+  const [view, setView] = useState('menu'); // menu | move | join | kick | rename
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState(null); // secret link for someone the host added without a phone
   useEffect(() => { if (open) setView('menu'); }, [open, id]);
@@ -87,6 +88,14 @@ ${link}`
         <button className="btn link" onClick={() => setView('menu')} data-sound="back">Back</button>
       </div>
     );
+  } else if (view === 'rename') {
+    body = (
+      <div className="stack">
+        <p className="fine">This is the name everyone sees, in all your groups.</p>
+        <NameSetup compact current={name} onDone={(v) => { onToast(`You're now ${v}`); onClose(); }} />
+        <button className="btn link" onClick={() => setView('menu')} data-sound="back">Back</button>
+      </div>
+    );
   } else if (view === 'kick') {
     body = (
       <div className="stack">
@@ -103,6 +112,7 @@ ${link}`
       <div className="stack">
         {sub && <p className="fine member-sub">{sub}</p>}
         <button className="btn primary" onClick={() => onWishlist(id, name)}>📝 {self ? 'My wishlist' : `${name}'s wishlist`}</button>
+        {self && <button className="btn secondary" onClick={() => setView('rename')}>✏️ Change my name</button>}
         {canAvoid && !self && (
           <button className="btn secondary" onClick={() => { onToggleAvoid(id, name); onClose(); }}>
             {avoided ? '↩️ Stop avoiding' : `🚫 Avoid ${name}`}
@@ -181,6 +191,7 @@ export function canShareLink(m, id) {
 // Is there anything to choose besides the wishlist? If not, tapping someone opens it directly.
 export function hasMemberOptions(m, id, canAvoid) {
   const { uid, me, g } = m;
+  if (id === uid) return true; // you can always change your own name
   if (canShareLink(m, id)) return true;
   const self = id === uid;
   const place = m.placement(id);

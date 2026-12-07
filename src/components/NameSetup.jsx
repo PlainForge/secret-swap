@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db, auth, errMsg } from '../lib/firebase.js';
+import { db, auth, api, errMsg } from '../lib/firebase.js';
 import { play } from '../lib/sound.js';
 import { Spinner } from './ui.jsx';
 
@@ -18,6 +18,7 @@ export default function NameSetup({ current = '', onDone, compact }) {
     try {
       await setDoc(doc(db, 'profiles', auth.currentUser.uid), { displayName: v, updatedAt: serverTimestamp() });
       play('success');
+      api.syncMyName().catch(() => {}); // groups you host show the new name too
       onDone?.(v);
     } catch (ex) { setErr(errMsg(ex)); play('error'); setBusy(false); }
   };

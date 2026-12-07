@@ -507,6 +507,24 @@ export const groupPhones = onCall(async (req) => {
   return { phones };
 });
 
+// ---------- syncMyName: groups show the host's current name ----------
+// Groups store the host's name for screens that don't load profiles (My Groups, the join preview,
+// invite texts, secret links). Called after someone changes their name; reads the name from their
+// profile, so it can only ever copy the real one.
+export const syncMyName = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const name = (await db.collection('profiles').doc(uid).get()).data()?.displayName;
+  if (!name) return { updated: 0 };
+  const snap = await db.collection('groups').where('hostUid', '==', uid).get();
+  const stale = snap.docs.filter((d) => d.data().hostName !== name);
+  for (let i = 0; i < stale.length; i += 400) {
+    const batch = db.batch();
+    stale.slice(i, i + 400).forEach((d) => batch.update(d.ref, { hostName: name }));
+    await batch.commit();
+  }
+  return { updated: stale.length };
+});
+
 // ---------- groupInfo (does a code need a password? used before joining) ----------
 export const peekGroup = onCall(async (req) => {
   requireAuth(req);
