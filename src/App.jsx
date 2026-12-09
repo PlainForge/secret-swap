@@ -14,6 +14,7 @@ import Join from './components/Join.jsx';
 import MyGroups from './components/MyGroups.jsx';
 import GroupView from './components/GroupView.jsx';
 import RevealLink from './components/RevealLink.jsx';
+import FamilyHelp from './components/FamilyHelp.jsx';
 import ProfileSheet from './components/ProfileSheet.jsx';
 import { Screen, Spinner } from './components/ui.jsx';
 
@@ -25,12 +26,14 @@ function parse(path = location.pathname) {
   if (a === 'join') return { name: 'join', code: (b || '').toUpperCase() };
   if (a === 'g' && b) return { name: 'group', code: b.toUpperCase() };
   if (a === 'r' && b) return { name: 'reveal', token: b };
+  if (a === 'help') return { name: 'help' };
   return { name: 'home' };
 }
 function toPath(r) {
   if (r.name === 'join') return r.code ? `/join/${r.code}` : '/join';
   if (r.name === 'group') return `/g/${r.code}`;
   if (r.name === 'home') return '/';
+  if (r.name === 'help') return '/help/family';
   return `/${r.name}`;
 }
 const REASON = {
@@ -43,7 +46,7 @@ const REASON = {
 export default function App() {
   const [route, setRoute] = useState(parse);
   // Secret links skip the intro: whoever opens one just wants to see who they got.
-  const [intro, setIntro] = useState(() => sessionStorage.getItem('ss-intro') !== '1' && parse().name !== 'reveal');
+  const [intro, setIntro] = useState(() => sessionStorage.getItem('ss-intro') !== '1' && !['reveal', 'help'].includes(parse().name));
   const [user, setUser] = useState(undefined);
   const [profile, setProfile] = useState(undefined);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -75,6 +78,7 @@ export default function App() {
   const home = () => go({ name: 'home' });
   if (intro) view = <Intro onDone={endIntro} />;
   else if (route.name === 'reveal') view = <RevealLink token={route.token} />;
+  else if (route.name === 'help') view = <FamilyHelp go={go} />;
   else if (route.name === 'home') view = <Home go={go} profile={profile} onProfile={() => setProfileOpen(true)} />;
   else if (user === undefined || (user && profile === undefined)) view = <div className="screen center-col"><Spinner /></div>;
   else if (!user) view = <Login onBack={home} reason={REASON[route.name]} />;

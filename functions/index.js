@@ -189,22 +189,16 @@ function count(v, min, max, label) {
   return n;
 }
 
-// Who may see the swap result of someone added into a family (a child or relative without a phone):
-// their family's parents and whoever added them. People the host added on their own get a secret link
-// instead (see guestLink), so nobody in the group, not even the host, can read their result.
-function guestViewers(g, id) {
+// Who may get the secret link of someone without a phone (it shows who they drew):
+//  - in a family: only that family's parents who have an account. Not the host or co-hosts.
+//  - not in a family: the host, co-hosts, or whoever added them.
+// Nobody can read their result in the app: only the server can, for whoever opens the link.
+function canGetGuestLink(g, uid, id) {
   const guest = g.guests?.[id];
-  if (!guest?.viaFamily) return null;
-  const viewers = new Set();
-  const fam = g.familyOf?.[id]?.family;
-  if (fam) {
-    for (const [m, x] of Object.entries(g.familyOf)) {
-      if (x.family === fam && x.role === 'parent' && !isGuestId(m) && g.memberIds.includes(m)) viewers.add(m);
-    }
-  }
-  if (g.memberIds.includes(guest.addedBy)) viewers.add(guest.addedBy);
-  if (!viewers.size) viewers.add(g.hostUid);
-  return [...viewers];
+  if (!guest) return false;
+  const fam = g.familyMode ? g.familyOf?.[id]?.family : null;
+  if (fam) return !isGuestId(uid) && g.familyOf?.[uid]?.family === fam && g.familyOf[uid].role === 'parent';
+  return isManager(g, uid) || guest.addedBy === uid;
 }
 
 export const manageGroup = onCall(async (req) => {
@@ -452,8 +446,11 @@ export const guestLink = onCall(async (req) => {
     const g = snap.data();
     const guest = g.guests?.[id];
     if (!guest || !g.memberIds.includes(id)) fail('not-found', "That person isn't in this group anymore.");
-    if (guest.viaFamily) fail('failed-precondition', "Their family's parents see their result in the app.");
-    if (!isManager(g, uid) && guest.addedBy !== uid) fail('permission-denied', 'Only the host, a co-host or whoever added them can share their link.');
+    if (!canGetGuestLink(g, uid, id)) {
+      fail('permission-denied', g.familyMode && g.familyOf?.[id]
+        ? 'Only parents in their family can get their link.'
+        : 'Only the host, a co-host or whoever added them can get their link.');
+    }
     const existing = secret.data()?.guestTokens?.[id];
     if (existing) return existing;
     let t = '';
@@ -677,11 +674,10 @@ export const startSwap = onCall(async (req) => {
 
     ids.forEach((giver) => {
       const receiver = pairs[giver];
-      const viewers = guestViewers(g, giver); // people without an account: shown to their parents / adder
+      // Only the giver can read this. People without a phone see theirs through their secret link.
       tx.set(ref.collection('assignments').doc(giver), {
         receiverUid: receiver,
         receiverName: names[receiver],
-        ...(viewers ? { giverName: names[giver], viewerIds: viewers } : {}),
         createdAt: FieldValue.serverTimestamp(),
       });
     });

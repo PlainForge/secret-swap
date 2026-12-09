@@ -9,7 +9,6 @@ import { useProfiles } from './useProfiles.js';
 import { Screen, Sheet, Spinner, Tabs, Toast } from './ui.jsx';
 import MemberSheet, { hasMemberOptions } from './MemberSheet.jsx';
 import FamilySheet from './FamilySheet.jsx';
-import ManagedReveals from './ManagedReveals.jsx';
 import { FamilyCounts, GuestForm } from './FamilyParts.jsx';
 import InviteSheet from './InviteSheet.jsx';
 import PushButton from './PushButton.jsx';
@@ -299,7 +298,25 @@ export default function GroupView({ go, code, fresh }) {
           )}
         </div>
       )}
-      {swapped && <ManagedReveals code={code} uid={uid} onWishlist={openWishlist} />}
+      {(() => {
+        // Parents: a nudge to give each family member without a phone their secret link.
+        const fam = m.placement(uid);
+        if (!fam || !m.isParentOf(uid, fam.family)) return null;
+        const noPhone = m.membersOf(fam.family).filter((id) => m.guest(id));
+        if (!noPhone.length) return null;
+        return (
+          <div className="card family-links">
+            <p>
+              🔗 <b>{noPhone.length === 1 ? `${m.name(noPhone[0])} doesn't` : `${noPhone.length} people in your family don't`} have a phone.</b>{' '}
+              {swapped ? 'Give them their secret link so they can see who they drew.' : 'Each gets a secret link to see who they draw.'}
+            </p>
+            <div className="row-2">
+              <button className="btn secondary small" onClick={() => go({ name: 'help' })}>❓ How it works</button>
+              <button className="btn primary small" onClick={() => openFamily(fam.family)}>Get their links</button>
+            </div>
+          </div>
+        );
+      })()}
       {!swapped && !isHost && <PushButton />}
 
       <Tabs tabs={tabs} value={current} onChange={setTab} />
@@ -309,7 +326,8 @@ export default function GroupView({ go, code, fresh }) {
           <input className="search" type="search" value={memberSearch} onChange={(e) => setMemberSearch(e.target.value)}
             placeholder={`🔍 Search ${g.memberCount} ${g.memberCount === 1 ? 'person' : 'people'}`} aria-label="Search members" enterKeyHint="search" />
           <p className="hint">
-            {m.familyMode && !swapped && <>👪 Family members never draw each other. Tap a family to see it or ask to join.<br /></>}
+            {m.familyMode && !swapped && <>👪 Family members never draw each other. Tap a family to see it or ask to join.{' '}
+              <button className="inline-link" onClick={() => go({ name: 'help' })}>Family without a phone?</button><br /></>}
             {canAvoid ? <>Tap someone to see their wishlist or avoid them (only you see who you avoid).{avoiding.length > 0 && <b> Avoiding {avoiding.length}.</b>}</> : 'Tap someone to see their wishlist.'}
           </p>
           <div className="member-list">{listBody}</div>
@@ -357,7 +375,7 @@ export default function GroupView({ go, code, fresh }) {
         onToggleAvoid={toggleAvoid} onToast={setToast} />
 
       <FamilySheet open={sheet === 'family'} onClose={() => setSheet(null)} m={m} familyId={famId} act={act}
-        onMember={openMember} />
+        onMember={openMember} onToast={setToast} onHelp={() => { setSheet(null); go({ name: 'help' }); }} />
 
       <Sheet open={sheet === 'addGuest'} onClose={() => setSheet(null)} title="Add someone">
         <GuestForm title="For someone without a phone or an account. You'll get a secret link to send them: it shows who they drew, and you won't see it."

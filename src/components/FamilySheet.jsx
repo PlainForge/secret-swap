@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { ROLE, ROLES, UNPLACED } from '../lib/groupModel.js';
 import { Sheet } from './ui.jsx';
 import { FamilyCounts, FamilyForm, GuestForm } from './FamilyParts.jsx';
+import GuestLinkCard from './GuestLink.jsx';
 
 // One family: who's in it, join requests, and (for its parents / the host / co-hosts) managing it.
 // With no familyId it's the "new family" form.
-export default function FamilySheet({ open, onClose, m, familyId, act, onMember }) {
+export default function FamilySheet({ open, onClose, m, familyId, act, onMember, onToast, onHelp }) {
   const isNew = !familyId;
   const [view, setView] = useState(isNew ? 'edit' : 'view'); // view | edit | add | delete
   const [busy, setBusy] = useState(false);
@@ -39,7 +40,7 @@ export default function FamilySheet({ open, onClose, m, familyId, act, onMember 
     const roles = (me.manager ? ROLES : ['child', 'relative']).filter((r) => m.hasRoom(familyId, r));
     title = `Add to ${f.name}`;
     body = roles.length ? (
-      <GuestForm roles={roles} title="For someone without a phone or an account."
+      <GuestForm roles={roles} title="For someone without a phone. They'll get a secret link that only this family's parents can get and give them."
         onCancel={() => setView('view')}
         onSave={async ({ name, age, role }) => {
           const r = await run('addGuest', { name, age, role }, `${name} was added to ${f.name}`);
@@ -101,7 +102,22 @@ export default function FamilySheet({ open, onClose, m, familyId, act, onMember 
             );
           })}
         </div>
-        {runs && <button className="btn primary" onClick={() => setView('add')}>＋ Add a child or relative/friend</button>}
+        {runs && m.open && <button className="btn primary" onClick={() => setView('add')}>＋ Add a child or relative/friend</button>}
+        {(() => {
+          // Their secret links: only this family's parents (with an account) can get them.
+          const noPhone = ids.filter((id) => m.guest(id));
+          if (!m.isParentOf(uid, familyId) || !noPhone.length) return null;
+          return (
+            <div className="stack tight">
+              <div className="section-h">🔗 Secret links <b>{noPhone.length}</b></div>
+              <p className="fine left">Give each one their own link. It shows who they drew once the swap starts. Only parents in this family can get these.</p>
+              {noPhone.map((id) => (
+                <GuestLinkCard key={id} compact code={m.g.code} id={id} name={m.name(id)} groupName={m.g.name} onToast={onToast} />
+              ))}
+            </div>
+          );
+        })()}
+        <button className="btn link small" onClick={onHelp}>❓ How do family members without a phone take part?</button>
         {m.open && !mine && !me.manager && (myReq?.family === familyId
           ? <button className="btn secondary" disabled={busy} onClick={() => run('cancelRequest', {}, 'Request cancelled')}>✖ Cancel my request</button>
           : <div className="stack tight">

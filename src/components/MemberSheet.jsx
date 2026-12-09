@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ROLE, ROLES, UNPLACED } from '../lib/groupModel.js';
-import { api, errMsg } from '../lib/firebase.js';
-import { play } from '../lib/sound.js';
+import GuestLinkCard, { canShareLink } from './GuestLink.jsx';
 import { Sheet } from './ui.jsx';
 import { FamilyPicker } from './FamilyParts.jsx';
 import NameSetup from './NameSetup.jsx';
@@ -11,18 +10,8 @@ import NameSetup from './NameSetup.jsx';
 export default function MemberSheet({ open, onClose, m, id, act, onWishlist, canAvoid, avoided, onToggleAvoid, onToast }) {
   const [view, setView] = useState('menu'); // menu | move | join | kick | rename
   const [busy, setBusy] = useState(false);
-  const [link, setLink] = useState(null); // secret link for someone the host added without a phone
   useEffect(() => { if (open) setView('menu'); }, [open, id]);
   const linkable = Boolean(open && id && canShareLink(m, id));
-  // Fetched as soon as the menu opens: iOS only lets a page share or copy right after a tap, so the
-  // link has to be ready before the button is pressed.
-  useEffect(() => {
-    setLink(null);
-    if (!linkable) return;
-    let live = true;
-    api.guestLink({ code: m.g.code, memberId: id }).then((r) => live && setLink(r.url)).catch((ex) => live && setLink({ error: errMsg(ex) }));
-    return () => { live = false; };
-  }, [linkable, id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!id) return null;
 
   const { g, uid, me } = m;
@@ -48,19 +37,6 @@ export default function MemberSheet({ open, onClose, m, id, act, onWishlist, can
   const canAnswer = famOpen && req && reqFam && me.runsFamily(req.family);
   const canAsk = famOpen && self && !place;
   const canCoHost = me.host && !guest && id !== g.hostUid;
-  const linkText = typeof link === 'string'
-    ? `🎁 ${name}, you're in "${g.name}" on Secret Swap!
-This is your secret link. Open it after the swap starts to see who you're gifting (keep it to yourself!):
-${link}`
-    : '';
-  const shareLink = async () => {
-    try { await navigator.share({ title: 'Secret Swap', text: linkText }); }
-    catch (ex) { if (ex?.name !== 'AbortError') copyLink(); }
-  };
-  const copyLink = async () => {
-    try { await navigator.clipboard.writeText(linkText); onToast('Link copied!'); play('success'); }
-    catch { onToast("Couldn't copy. Press and hold the link to copy it."); play('error'); }
-  };
   const canKick = m.open && me.manager && !self && id !== g.hostUid && (me.host || !m.isCoHost(id));
 
   const sub = [
@@ -119,17 +95,7 @@ ${link}`
           </button>
         )}
 
-        {linkable && (
-          <div className="link-card">
-            <p><b>🔗 {name}'s secret link</b><br />They open it to see who they got and that person's wishlist. You won't see it unless you open the link yourself.</p>
-            {link?.error ? <p className="error">{link.error}</p> : (
-              <div className="row-2">
-                <button className="btn secondary small" disabled={!linkText} onClick={copyLink}>Copy</button>
-                <button className="btn primary small" disabled={!linkText} onClick={navigator.share ? shareLink : copyLink}>Share ↗</button>
-              </div>
-            )}
-          </div>
-        )}
+        {linkable && <GuestLinkCard code={g.code} id={id} name={name} groupName={g.name} onToast={onToast} />}
         {canAnswer && (
           <div className="request-card">
             <p>Wants to join <b>{reqFam.name}</b> as a {ROLE[req.role].label.toLowerCase()}.</p>
@@ -180,12 +146,6 @@ ${link}`
   }
 
   return <Sheet open={open} onClose={onClose} title={self ? `${name} (you)` : name}>{body}</Sheet>;
-}
-
-// Someone the host added on their own (not into a family) gets a secret link instead of an account.
-export function canShareLink(m, id) {
-  const guest = m.guest(id);
-  return Boolean(guest && !guest.viaFamily && (m.me.manager || guest.addedBy === m.uid));
 }
 
 // Is there anything to choose besides the wishlist? If not, tapping someone opens it directly.

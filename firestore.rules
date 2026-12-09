@@ -25,12 +25,10 @@ service cloud.firestore {
         && (!('allowExclusions' in request.resource.data) || request.resource.data.allowExclusions is bool);
       allow create, delete: if false;
 
-      // Each member can read ONLY their own assignment. Not even the host can read others. A member
-      // without an account (a "guest") has theirs shown to the people listed in viewerIds instead:
-      // their family's parents and whoever added them.
+      // Each member can read ONLY their own assignment. Not even the host can read others. People
+      // without a phone have no account: only the server reads theirs, for whoever opens their link.
       match /assignments/{uid} {
-        allow read: if signedIn() && (request.auth.uid == uid
-          || request.auth.uid in resource.data.get('viewerIds', []));
+        allow read: if signedIn() && request.auth.uid == uid;
         allow write: if false;
       }
 

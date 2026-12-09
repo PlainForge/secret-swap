@@ -275,26 +275,31 @@ test('people the host adds without a phone get a secret link; nobody in the grou
   await setDoc(doc(bea.db, 'groups', code, 'wishlists', bea.uid, 'items', 'w'), { title: 'Tea', url: '' });
   await host.call('startSwap', { code });
   await denied(getDoc(doc(host.db, 'groups', code, 'assignments', gus)));     // not even the host
-  const viewers = await getDocs(query(collection(host.db, 'groups', code, 'assignments'), where('viewerIds', 'array-contains', host.uid)));
-  assert.equal(viewers.size, 0);
+  await denied(getDocs(collection(host.db, 'groups', code, 'assignments')));      // nor by listing them
   const r = await outsider.call('revealLink', { token });
   assert.equal(r.ready, true); assert.ok(['Ana', 'Bea'].includes(r.receiverName));
   if (r.receiverName === 'Bea') assert.deepEqual(r.wishlist, [{ title: 'Tea', url: '' }]);
   await rejects(outsider.call('revealLink', { token: 'x'.repeat(32) }), /doesn't work/);
 });
 
-test('children added by parents: their parents see who they drew', async () => {
-  const { code, host, people: [, pam, cal] } = await makeGroup(['Ana', 'Pam', 'Cal']);
+test('children added into a family: only that family\'s parents can get their link; nobody reads it in the app', async () => {
+  const { code, host, people: [, pam, rel, cal] } = await makeGroup(['Ana', 'Pam', 'Rel', 'Cal', 'Dan']);
   await manage(host, code, 'setFamilyMode', { on: true });
-  const { familyId } = await manage(host, code, 'saveFamily', { name: 'Smith', parents: 1, children: 1 });
+  const { familyId } = await manage(host, code, 'saveFamily', { name: 'Smith', parents: 1, children: 1, relatives: 1 });
   await manage(host, code, 'placeMember', { memberId: pam.uid, familyId, role: 'parent' });
+  await manage(host, code, 'placeMember', { memberId: rel.uid, familyId, role: 'relative' });
   const { memberId: tim } = await manage(pam, code, 'addGuest', { familyId, role: 'child', name: 'Tim' });
-  await rejects(pam.call('guestLink', { code, memberId: tim }), /parents see their result/);
+
+  const { token } = await pam.call('guestLink', { code, memberId: tim });        // a parent: yes
+  await rejects(rel.call('guestLink', { code, memberId: tim }), /Only parents in their family/);  // family, not a parent
+  await rejects(host.call('guestLink', { code, memberId: tim }), /Only parents in their family/); // the host: no
+  await rejects(cal.call('guestLink', { code, memberId: tim }), /Only parents in their family/);
+
   await host.call('startSwap', { code });
-  const a = (await getDoc(doc(pam.db, 'groups', code, 'assignments', tim))).data();
-  assert.equal(a.giverName, 'Tim'); assert.notEqual(a.receiverUid, pam.uid);   // not his own family
-  await denied(getDoc(doc(cal.db, 'groups', code, 'assignments', tim)));
-  await denied(getDoc(doc(host.db, 'groups', code, 'assignments', tim)));
+  for (const u of [pam, rel, host, cal]) await denied(getDoc(doc(u.db, 'groups', code, 'assignments', tim)));
+  const r = await cal.call('revealLink', { token });                              // whoever has the link
+  assert.equal(r.name, 'Tim'); assert.equal(r.ready, true);
+  assert.ok(!['Pam', 'Rel', 'Tim'].includes(r.receiverName), 'drew someone from his own family');
 });
 
 test('renaming yourself updates the host name on every group you host', async () => {
