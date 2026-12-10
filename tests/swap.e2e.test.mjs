@@ -9,6 +9,25 @@ import { getFunctions, connectFunctionsEmulator, httpsCallable } from 'firebase/
 
 const apps = [];
 let n = 0;
+// Someone who just signed in with a text code (emulated), like the app's phone login. The Node build
+// of the Firebase SDK has no phone sign-in, so this uses the emulator's API and calls functions directly.
+async function phoneUser(phone) {
+  const post = async (url, body, headers = {}) => (await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  })).json();
+  const authApi = 'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1';
+  const { sessionInfo } = await post(`${authApi}/accounts:sendVerificationCode?key=demo-key`, { phoneNumber: phone, recaptchaToken: 'test' });
+  const { verificationCodes } = await (await fetch('http://127.0.0.1:9099/emulator/v1/projects/demo-secret-swap/verificationCodes')).json();
+  const { code } = verificationCodes.filter((c) => c.sessionInfo === sessionInfo).pop();
+  const { idToken, localId } = await post(`${authApi}/accounts:signInWithPhoneNumber?key=demo-key`, { sessionInfo, code });
+  const call = async (fn, data) => {
+    const r = await post(`http://127.0.0.1:5001/demo-secret-swap/us-central1/${fn}`, { data }, { Authorization: `Bearer ${idToken}` });
+    if (r.error) throw new Error(r.error.message);
+    return r.result;
+  };
+  return { uid: localId, call };
+}
+
 async function user(name) {
   const app = initializeApp({ projectId: 'demo-secret-swap', apiKey: 'demo-key', authDomain: 'localhost' }, `u${n++}`);
   const auth = getAuth(app);
@@ -29,7 +48,7 @@ const avoidRef = (u, code, owner = u.uid) => doc(u.db, 'groups', code, 'exclusio
 const setAvoid = (u, code, list) => setDoc(avoidRef(u, code), { avoid: list.map((x) => x.uid || x) });
 
 async function makeGroup(names, opts = {}) {
-  const people = await Promise.all(names.map(user));
+  const people = await Promise.all(names.map((name) => user(name)));
   const [host, ...rest] = people;
   const { code } = await host.call('createGroup', { hostName: host.name, name: 'Test swap', ...opts });
   for (const p of rest) await p.call('joinGroup', { code, password: opts.password });
@@ -300,6 +319,40 @@ test('children added into a family: only that family\'s parents can get their li
   const r = await cal.call('revealLink', { token });                              // whoever has the link
   assert.equal(r.name, 'Tim'); assert.equal(r.ready, true);
   assert.ok(!['Pam', 'Rel', 'Tim'].includes(r.receiverName), 'drew someone from his own family');
+});
+
+test('host-only list of every secret link: after the swap, right after confirming a phone code', async () => {
+  const host = await phoneUser('+15555550101');                                    // just signed in with a text code
+  const [bea, cal] = await Promise.all([user('Bea'), user('Cal')]);
+  const { code } = await host.call('createGroup', { hostName: 'Ana', name: 'Links' });
+  for (const p of [bea, cal]) await p.call('joinGroup', { code });
+  await manage(host, code, 'setCoHost', { memberId: bea.uid, on: true });
+  await manage(host, code, 'setFamilyMode', { on: true });
+  const { familyId } = await manage(host, code, 'saveFamily', { name: 'Ito', parents: 1, children: 1 });
+  await manage(host, code, 'placeMember', { memberId: cal.uid, familyId, role: 'parent' });
+  const { memberId: kid } = await manage(cal, code, 'addGuest', { familyId, role: 'child', name: 'Kai', age: 6 });
+  const { memberId: gus } = await manage(host, code, 'addGuest', { name: 'Gus' });
+  const { token: calsToken } = await cal.call('guestLink', { code, memberId: kid });
+
+  await rejects(host.call('allGuestLinks', { code }), /once the swap has started/);   // not before the swap
+  await host.call('startSwap', { code });
+  await rejects(bea.call('allGuestLinks', { code }), /Only the host/);                 // a co-host can't
+  await rejects(cal.call('allGuestLinks', { code }), /Only the host/);
+
+  const { links } = await host.call('allGuestLinks', { code });
+  assert.deepEqual(links.map((l) => l.name).sort(), ['Gus', 'Kai']);
+  const kai = links.find((l) => l.id === kid);
+  assert.equal(kai.family, 'Ito'); assert.equal(kai.age, 6);
+  assert.ok(kai.url.endsWith(`/r/${calsToken}`), 'same link the parent already has');
+  assert.ok(links.find((l) => l.id === gus).url.includes('/r/'));
+  for (const l of links) assert.equal((await cal.call('revealLink', { token: l.url.split('/r/')[1] })).ready, true);
+});
+
+test('host-only links refuse a host who has not just confirmed a phone code', async () => {
+  const { code, host } = await makeGroup(['Ana', 'Bea', 'Cal']);                    // anonymous: no phone confirmation
+  await manage(host, code, 'addGuest', { name: 'Gus' });
+  await host.call('startSwap', { code });
+  await rejects(host.call('allGuestLinks', { code }), /REAUTH_REQUIRED/);
 });
 
 test('renaming yourself updates the host name on every group you host', async () => {

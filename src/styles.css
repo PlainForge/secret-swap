@@ -485,6 +485,8 @@ div:has(> iframe[src*="recaptcha"][src*="bframe"]) {
 .link-card p { margin: 0; font-size: 14px; line-height: 1.4; color: var(--muted); }
 .link-card b { color: var(--ink); }
 .link-card.compact { padding: 10px 12px; gap: 8px; }
+.link-note { font-weight: 600; color: var(--muted); }
+.links-btn { font-size: 19px; background: color-mix(in srgb, var(--accent2) 22%, var(--card)); border: 1px solid color-mix(in srgb, var(--accent2) 50%, transparent); }
 .fine.left { text-align: left; }
 .family-links { display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; border-color: color-mix(in srgb, var(--accent2) 45%, transparent); background: color-mix(in srgb, var(--accent2) 10%, var(--card)); }
 .family-links p { margin: 0; font-size: 15px; line-height: 1.45; }

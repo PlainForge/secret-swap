@@ -453,13 +453,61 @@ export const guestLink = onCall(async (req) => {
     }
     const existing = secret.data()?.guestTokens?.[id];
     if (existing) return existing;
-    let t = '';
-    for (let i = 0; i < 32; i++) t += 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[randomInt(56)];
+    const t = newToken();
     tx.set(secretRef, { guestTokens: { [id]: t } }, { merge: true });
     tx.set(db.collection('revealTokens').doc(t), { code, guestId: id, createdAt: FieldValue.serverTimestamp() });
     return t;
   });
   return { token, url: `${appUrl()}/r/${token}` };
+});
+
+function newToken() {
+  let t = '';
+  for (let i = 0; i < 32; i++) t += 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[randomInt(56)];
+  return t;
+}
+
+// ---------- allGuestLinks (host only, after the swap, right after re-confirming their phone) ----------
+// Every secret link in the group, so the host can make sure everyone without a phone gets theirs.
+// Co-hosts can't use this. The host must have just confirmed a fresh code texted to their phone:
+// the server checks the sign-in time on their token, so skipping that step in the app doesn't help.
+const REAUTH_WINDOW_S = 5 * 60;
+export const allGuestLinks = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const code = normCode(req.data?.code);
+  const ref = db.collection('groups').doc(code);
+  const secretRef = db.collection('groupSecrets').doc(code);
+  const t = req.auth.token;
+  const fresh = t.firebase?.sign_in_provider === 'phone' && Date.now() / 1000 - (t.auth_time || 0) <= REAUTH_WINDOW_S;
+
+  const result = await db.runTransaction(async (tx) => {
+    const [snap, secret] = await Promise.all([tx.get(ref), tx.get(secretRef)]);
+    if (!snap.exists) fail('not-found', 'Group not found.');
+    const g = snap.data();
+    if (g.hostUid !== uid) fail('permission-denied', 'Only the host can see every link.');
+    if (g.status !== 'swapped') fail('failed-precondition', 'Links are available here once the swap has started.');
+    if (!fresh) fail('unauthenticated', 'REAUTH_REQUIRED');
+    const tokens = secret.data()?.guestTokens || {};
+    const added = {};
+    const links = g.memberIds.filter((id) => g.guests?.[id]).map((id) => {
+      let tok = tokens[id];
+      if (!tok) {
+        tok = newToken();
+        added[id] = tok;
+        tx.set(db.collection('revealTokens').doc(tok), { code, guestId: id, createdAt: FieldValue.serverTimestamp() });
+      }
+      const fam = g.familyOf?.[id]?.family;
+      return {
+        id, name: g.guests[id].name, age: g.guests[id].age ?? null,
+        family: fam ? g.families?.[fam]?.name || null : null,
+        url: `${appUrl()}/r/${tok}`,
+      };
+    });
+    if (Object.keys(added).length) tx.set(secretRef, { guestTokens: added }, { merge: true });
+    return links;
+  });
+  logger.info('host viewed all guest links', { code, count: result.length });
+  return { links: result };
 });
 
 // Opened by the person themselves: no account needed, the link is the key.

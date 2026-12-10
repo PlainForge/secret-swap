@@ -9,6 +9,7 @@ import { useProfiles } from './useProfiles.js';
 import { Screen, Sheet, Spinner, Tabs, Toast } from './ui.jsx';
 import MemberSheet, { hasMemberOptions } from './MemberSheet.jsx';
 import FamilySheet from './FamilySheet.jsx';
+import HostLinksSheet from './HostLinksSheet.jsx';
 import { FamilyCounts, GuestForm } from './FamilyParts.jsx';
 import InviteSheet from './InviteSheet.jsx';
 import PushButton from './PushButton.jsx';
@@ -251,7 +252,10 @@ export default function GroupView({ go, code, fresh }) {
     <Screen
       title={g.name}
       onBack={() => go({ name: 'groups' })}
-      right={<span className={`pill ${g.locked ? 'warn' : ''}`} title={g.locked ? 'Locked' : 'Open'}>{g.locked ? '🔒' : '🔓'}</span>}
+      right={isHost && swapped && g.memberIds.some((id) => m.guest(id)) ? (
+        // Host only (not co-hosts): every secret link, behind a fresh phone code.
+        <button className="icon-btn links-btn" onClick={() => setSheet('hostLinks')} aria-label="Everyone's secret links">🔗</button>
+      ) : <span className={`pill ${g.locked ? 'warn' : ''}`} title={g.locked ? 'Locked' : 'Open'}>{g.locked ? '🔒' : '🔓'}</span>}
       className="group"
       footer={footer}
     >
@@ -362,6 +366,10 @@ export default function GroupView({ go, code, fresh }) {
           {m.familyMode && <button className="btn secondary" onClick={() => openFamily(null)}>👪 Create a family</button>}
           <p className="fine">To make someone a co-host, move them to a family or remove them, tap their name in People.</p>
         </section>
+      )}
+
+      {isHost && swapped && (
+        <HostLinksSheet open={sheet === 'hostLinks'} onClose={() => setSheet(null)} code={code} groupName={g.name} onToast={setToast} />
       )}
 
       <InviteSheet open={sheet === 'invite'} onClose={() => setSheet(null)} code={code} />

@@ -15,14 +15,15 @@ export function canShareLink(m, id) {
 
 // A person's secret link with Copy / Share buttons. The link is fetched as soon as this shows:
 // iOS only lets a page share or copy right after a tap, so it has to be ready before the press.
-export default function GuestLinkCard({ code, id, name, groupName, onToast, compact }) {
+export default function GuestLinkCard({ code, id, name, groupName, onToast, compact, url, note }) {
   const [link, setLink] = useState(null);
   useEffect(() => {
-    setLink(null);
+    setLink(url || null);
+    if (url) return; // already have it (e.g. the host's list of every link)
     let live = true;
     api.guestLink({ code, memberId: id }).then((r) => live && setLink(r.url)).catch((ex) => live && setLink({ error: errMsg(ex) }));
     return () => { live = false; };
-  }, [code, id]);
+  }, [code, id, url]);
 
   const text = typeof link === 'string'
     ? `🎁 ${name}, you're in "${groupName}" on Secret Swap!\nThis is your secret link. Open it after the swap starts to see who you're gifting (keep it to yourself!):\n${link}`
@@ -39,7 +40,7 @@ export default function GuestLinkCard({ code, id, name, groupName, onToast, comp
   return (
     <div className={`link-card ${compact ? 'compact' : ''}`}>
       {compact
-        ? <p><b>🔗 {name}</b></p>
+        ? <p><b>🔗 {name}</b>{note && <span className="link-note"> · {note}</span>}</p>
         : <p><b>🔗 {name}'s secret link</b><br />They open it to see who they got and that person's wishlist. Nobody else in the group can see it.</p>}
       {link?.error ? <p className="error">{link.error}</p> : (
         <div className="row-2">

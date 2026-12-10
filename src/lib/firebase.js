@@ -47,6 +47,7 @@ export const api = {
   guestLink: call('guestLink'),
   revealLink: call('revealLink'),
   syncMyName: call('syncMyName'),
+  allGuestLinks: call('allGuestLinks'),
 };
 
 export const errMsg = (e) =>
